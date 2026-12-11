@@ -101,6 +101,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.foundation:foundation")
+    // Blur latar untuk tema Dark Glass
+    implementation("dev.chrisbanes.haze:haze:1.3.1")
 
     // Network (untuk AI API calls)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

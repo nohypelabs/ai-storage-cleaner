@@ -20,8 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aicleaner.billing.BillingManager
+import com.aicleaner.ui.glass.LiquidGlassShowcaseScreen
 import com.aicleaner.ui.screens.MainScreen
 import com.aicleaner.ui.theme.AIStorageCleanerTheme
+import com.aicleaner.ui.theme.AppTheme
 import com.aicleaner.viewmodel.MainViewModel
 
 class MainActivity : ComponentActivity() {
@@ -49,13 +51,22 @@ class MainActivity : ComponentActivity() {
         // Check initial permission state
         hasStoragePermission = checkStoragePermission()
 
+        // Layar contoh komponen kaca: adb shell am start -n com.aicleaner/.ui.MainActivity --ez glass_showcase true
+        if (intent?.getBooleanExtra("glass_showcase", false) == true) {
+            setContent {
+                AIStorageCleanerTheme(theme = AppTheme.GLASS) { LiquidGlassShowcaseScreen() }
+            }
+            return
+        }
+
         setContent {
-            AIStorageCleanerTheme {
+            val viewModel: MainViewModel = viewModel()
+            val appTheme by viewModel.appTheme.collectAsState()
+            AIStorageCleanerTheme(theme = appTheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val viewModel: MainViewModel = viewModel()
                     val billingManager = remember {
                         BillingManager(
                             context = this@MainActivity,

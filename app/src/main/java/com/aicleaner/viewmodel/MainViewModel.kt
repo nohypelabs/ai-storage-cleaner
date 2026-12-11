@@ -25,6 +25,7 @@ import com.aicleaner.auth.AuthException
 import com.aicleaner.engine.ShellEngine
 import com.aicleaner.scanner.FileCategory
 import com.aicleaner.ui.screens.formatSize
+import com.aicleaner.ui.theme.AppTheme
 import com.aicleaner.history.ChatHistoryStore
 import com.aicleaner.history.ChatSession
 import com.aicleaner.history.ChatSessionSummary
@@ -79,6 +80,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_MODEL = "api_model"
         private const val KEY_BASE_URL = "api_base_url"
         private const val KEY_USER_NAME = "user_name"
+        private const val KEY_APP_THEME = "app_theme"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val KEY_INSTALL_ID = "install_id"
         private const val KEY_PREMIUM_TOKEN = "premium_token"
@@ -386,6 +388,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun getBaseUrl(): String = baseUrl
     fun getUserName(): String = userName
     fun getInstallId(): String = installId
+
+    private val _appTheme = MutableStateFlow(AppTheme.fromKey(prefs.getString(KEY_APP_THEME, null)))
+    val appTheme: StateFlow<AppTheme> = _appTheme
+
+    fun setAppTheme(theme: AppTheme) {
+        prefs.edit().putString(KEY_APP_THEME, theme.key).apply()
+        _appTheme.value = theme
+    }
 
     fun isGoogleSignInAvailable(): Boolean = GOOGLE_CLIENT_ID.isNotBlank()
     fun getGoogleClientId(): String = GOOGLE_CLIENT_ID

@@ -5,12 +5,17 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import com.aicleaner.ui.glass.rememberLiquidGlassAmbientPhase
+import dev.chrisbanes.haze.HazeState
 
 private val LightColorScheme = lightColorScheme(
     primary = Ink,
@@ -74,17 +79,60 @@ private val DarkColorScheme = darkColorScheme(
     onErrorContainer = Color(0xFFFFDAD3),
 )
 
+private val GlassColorScheme = darkColorScheme(
+    primary = GlassText,
+    onPrimary = Color.Black,
+    primaryContainer = GlassSurface,
+    onPrimaryContainer = GlassText,
+    secondary = Clay,
+    onSecondary = Color.White,
+    secondaryContainer = GlassSurface,
+    onSecondaryContainer = GlassText,
+    tertiary = Clay,
+    onTertiary = Color.White,
+    background = GlassBackground,
+    surface = GlassSurface,
+    surfaceVariant = GlassSurfaceSoft,
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = Color.Black,
+    surfaceContainerLow = GlassSheet,
+    surfaceContainer = Color(0xFF121214),
+    surfaceContainerHigh = Color(0xFF18181B),
+    surfaceContainerHighest = Color(0xFF1F1F23),
+    onBackground = GlassText,
+    onSurface = GlassText,
+    onSurfaceVariant = GlassTextSecondary,
+    outline = Color(0x40FFFFFF),
+    outlineVariant = Color(0x1FFFFFFF),
+    error = Color(0xFFFF8A75),
+    onError = Color(0xFF3B0A02),
+    errorContainer = Color(0xFF4A2019),
+    onErrorContainer = Color(0xFFFFDAD3),
+)
+
+/** Tema yang bisa dipilih user. [key] disimpan di preferences. */
+enum class AppTheme(val key: String, val label: String) {
+    SYSTEM("system", "Ikut sistem"),
+    GLASS("glass", "Dark Glass");
+
+    companion object {
+        fun fromKey(key: String?): AppTheme = entries.firstOrNull { it.key == key } ?: SYSTEM
+    }
+}
+
 @Composable
 fun AIStorageCleanerTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    theme: AppTheme = AppTheme.SYSTEM,
+    darkTheme: Boolean = theme == AppTheme.GLASS || isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+        theme != AppTheme.GLASS && dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
             if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }
+        theme == AppTheme.GLASS -> GlassColorScheme
         darkTheme -> DarkColorScheme
         else -> LightColorScheme
     }
@@ -105,9 +153,21 @@ fun AIStorageCleanerTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = AppTypography,
-        content = content
-    )
+    val glass = theme == AppTheme.GLASS
+    val hazeState = remember { HazeState() }
+    val ambientPhase = if (glass) rememberLiquidGlassAmbientPhase() else null
+    CompositionLocalProvider(
+        LocalGlass provides glass,
+        LocalHazeState provides if (glass) hazeState else null,
+        LocalGlassAmbientPhase provides ambientPhase,
+        // Tepi kaca digambar di batas layout, jadi area sentuh tidak boleh lebih besar dari permukaannya
+        LocalMinimumInteractiveComponentSize provides
+            if (glass) 0.dp else LocalMinimumInteractiveComponentSize.current
+    ) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = AppTypography,
+            content = content
+        )
+    }
 }

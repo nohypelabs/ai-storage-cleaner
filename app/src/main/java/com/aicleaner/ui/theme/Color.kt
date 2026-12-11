@@ -31,3 +31,11 @@ val TextPrimaryLight = Ink
 val TextSecondaryLight = Color(0xFF73726C)
 val TextPrimaryDark = Color(0xFFF0EEE6)
 val TextSecondaryDark = Color(0xFFA6A49C)
+
+// Tema Dark Glass: kanvas gelap kebiruan, permukaan putih tembus pandang, teks dingin.
+val GlassBackground = Color(0xFF060609)
+val GlassSheet = Color(0xFF0D0D0F)
+val GlassSurface = Color(0x14FFFFFF)
+val GlassSurfaceSoft = Color(0x0DFFFFFF)
+val GlassText = Color(0xFFF5F5F7)
+val GlassTextSecondary = Color(0xFF9D9DA3)
