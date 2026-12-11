@@ -1654,8 +1654,9 @@ private fun BeresinSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .verticalScroll(rememberScrollState())
+                        // Area gulir yang mengecil saat keyboard muncul, supaya kolom yang diketik ikut naik
                         .imePadding()
+                        .verticalScroll(rememberScrollState())
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
                     content = content
                 )
