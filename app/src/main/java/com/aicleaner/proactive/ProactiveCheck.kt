@@ -1,7 +1,5 @@
 package com.aicleaner.proactive
 
-import com.aicleaner.index.IndexSnapshot
-import com.aicleaner.scanner.FileCategory
 import com.aicleaner.scanner.formatSize
 
 /** Seberapa sering Dora memeriksa penyimpanan dan menyapa duluan. */
@@ -29,7 +27,7 @@ enum class NudgeTopic(val key: String) {
     }
 }
 
-/** Angka-angka penyimpanan yang jadi dasar pengingat. Semuanya dihitung dari index, tanpa membaca isi file. */
+/** Angka-angka penyimpanan yang jadi dasar pengingat. Dikumpulkan [FactsScan] dari nama dan ukuran file, tanpa membaca isinya. */
 data class StorageFacts(
     val totalSpace: Long,
     val freeSpace: Long,
@@ -66,27 +64,6 @@ object ProactiveCheck {
 
     /** Topik yang sama baru diulang kalau masalahnya sudah membesar sebanyak ini. */
     const val REPEAT_GROWTH = 1.2
-
-    fun factsOf(snapshot: IndexSnapshot): StorageFacts? {
-        if (!snapshot.rootReadable || snapshot.files.isEmpty()) return null
-        val junk = snapshot.files.filter {
-            it.category == FileCategory.TRASH || it.category == FileCategory.APK_FILES
-        }
-        val groups = snapshot.sameSizeGroups()
-        val large = snapshot.files.takeWhile { it.size >= LARGE_FILE_BYTES }
-        return StorageFacts(
-            totalSpace = snapshot.totalSpace,
-            freeSpace = snapshot.freeSpace,
-            junkBytes = junk.sumOf { it.size },
-            junkCount = junk.size,
-            duplicateGroups = groups.size,
-            duplicateBytes = groups.sumOf { it[0].size * (it.size - 1) },
-            largeCount = large.size,
-            largeBytes = large.sumOf { it.size },
-            largestName = large.firstOrNull()?.name.orEmpty(),
-            largestBytes = large.firstOrNull()?.size ?: 0
-        )
-    }
 
     /**
      * Pilih satu hal yang paling layak diingatkan, atau null kalau penyimpanan baik-baik saja atau
@@ -175,7 +152,8 @@ object ProactiveCheck {
     const val SYSTEM_PROMPT =
         "Lo Dora, asisten bersih-bersih HP di aplikasi Beresin. Lo menyapa user duluan karena ada hal di " +
             "penyimpanan yang perlu diperhatikan. Tulis SATU pesan singkat, maksimal 2 kalimat, bahasa " +
-            "Indonesia santai (gw/lo), tentang topik pengingat yang diberikan. Pakai hanya angka dari fakta, " +
+            "Indonesia santai (gw/lo), HANYA tentang topik pengingat yang diberikan; fakta lain cuma konteks, " +
+            "jangan disebut. Langsung ke intinya, jangan memperkenalkan diri. Pakai hanya angka dari fakta, " +
             "jangan mengarang. Untuk duplikat, bilang 'kemungkinan' karena isi file belum dibandingkan. " +
             "Jangan bilang sudah menghapus apa pun. Tutup dengan tawaran bantuan. Tanpa markdown, tanpa " +
             "daftar, tanpa emoji."
