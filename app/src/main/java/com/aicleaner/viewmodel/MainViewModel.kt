@@ -225,6 +225,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile
     var appVisible = false
 
+    /** Selama sapaan pembuka belum memutuskan isinya, pengingat ditahan supaya tidak muncul dua kali. */
+    private var greetingStarting = false
+
     private val _openChat = MutableStateFlow(0)
 
     /** Naik tiap pengingat ditampilkan saat app dibuka, supaya layar pindah ke tab Asisten. */
@@ -276,12 +279,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * @return true kalau ada pengingat yang ditampilkan
      */
     fun showPendingNudge(openChat: Boolean = true): Boolean {
-        if (_uiState.value !is UiState.Ready) return false
+        if (_uiState.value !is UiState.Ready || greetingStarting) return false
         val pending = nudges.pending() ?: return false
         if (openChat) _openChat.value += 1
         nudges.clearPending()
         NudgeNotifier.cancel(getApplication())
         addAgentMessage(pending.text, AgentMessageKind.NUDGE)
+        // Masuk percakapan supaya jawaban seperti "iya boleh" punya konteks; tersimpan ke riwayat
+        // begitu user membalas, sama seperti sapaan
+        conversation.add(Message(role = "assistant", content = pending.text))
+        while (conversation.size > MAX_HISTORY_MESSAGES) conversation.removeAt(0)
         storageSuggestionsShown = false
         _suggestions.value = pending.followUps
         return true
@@ -317,7 +324,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Returning user — greet with name
             _uiState.value = UiState.Ready
             // Ada pengingat yang menunggu: Dora langsung membuka dengan itu, bukan sapaan biasa
+            greetingStarting = true
             delay(600)
+            greetingStarting = false
             if (showPendingNudge()) return
             addAgentMessageWithDelay(
                 "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini.",
