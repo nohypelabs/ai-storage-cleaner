@@ -3,6 +3,7 @@ package com.aicleaner.tools
 import com.aicleaner.ai.provider.ToolDefinition
 import com.aicleaner.ai.provider.ToolCall
 import com.aicleaner.engine.ShellEngine
+import com.aicleaner.index.StorageIndex
 import org.json.JSONObject
 import java.util.UUID
 
@@ -10,7 +11,10 @@ import java.util.UUID
  * Registry of all available tools for the AI agent.
  * Each tool is a self-contained operation on the Android filesystem.
  */
-class ToolRegistry(private val shell: ShellEngine) {
+class ToolRegistry(
+    private val shell: ShellEngine,
+    private val index: StorageIndex? = null
+) {
 
     private val tools = mutableMapOf<String, Tool>()
     private val pendingActions = linkedMapOf<String, PendingToolAction>()
@@ -23,13 +27,13 @@ class ToolRegistry(private val shell: ShellEngine) {
 
     init {
         // Register all built-in tools
-        register(ListDirectoryTool(shell))
-        register(FindFilesTool(shell))
+        register(ListDirectoryTool(shell, index))
+        register(FindFilesTool(shell, index))
         register(GetFileInfoTool(shell))
         register(DeleteFileTool(shell))
         register(MoveFileTool(shell))
         register(CopyFileTool(shell))
-        register(GetStorageSummaryTool(shell))
+        register(GetStorageSummaryTool(shell, index))
         register(ExecuteShellTool(shell))
     }
 
@@ -95,7 +99,10 @@ class ToolRegistry(private val shell: ShellEngine) {
             ?: return ToolResult(false, "", "Unknown tool: ${toolCall.name}")
 
         return try {
-            tool.execute(toolCall.arguments)
+            tool.execute(toolCall.arguments).also {
+                // File berubah: index harus dibangun ulang sebelum dipakai lagi
+                if (toolCall.name in destructiveTools) index?.invalidate()
+            }
         } catch (e: Exception) {
             ToolResult(false, "", "Tool error: ${e.message}")
         }

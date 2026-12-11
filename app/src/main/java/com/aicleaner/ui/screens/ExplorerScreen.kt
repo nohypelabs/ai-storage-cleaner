@@ -10,6 +10,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,7 +47,7 @@ fun ExplorerScreen(
             TopAppBar(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("🔍", fontSize = 24.sp)
+                        AppIcon(Icons.Outlined.Search, 24.dp)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Storage Explorer")
                     }
@@ -139,7 +143,7 @@ fun ExplorerWelcomeScreen(onExplore: () -> Unit) {
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Text("🔍", fontSize = 60.sp)
+            AppIcon(Icons.Outlined.Search, 60.dp, tint = androidx.compose.ui.graphics.Color.White)
         }
 
         Spacer(modifier = Modifier.height(32.dp))
@@ -449,7 +453,7 @@ fun CategoryCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(category.emoji, fontSize = 32.sp)
+            AppIcon(category.icon, 32.dp)
 
             Column {
                 Text(
@@ -490,7 +494,7 @@ fun SuggestionCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Emoji
-            Text(suggestion.emoji, fontSize = 32.sp)
+            AppIcon(suggestion.icon, 32.dp)
 
             Spacer(modifier = Modifier.width(16.dp))
 
@@ -514,7 +518,7 @@ fun SuggestionCard(
             }
 
             // Safety indicator
-            Text(suggestion.safetyLevel.emoji, fontSize = 16.sp)
+            SafetyDot(suggestion.safetyLevel, 16.dp * 0.6f)
         }
     }
 }

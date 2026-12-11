@@ -3,13 +3,13 @@ package com.aicleaner.scanner
 /**
  * File categories for storage exploration.
  */
-enum class FileCategory(val displayName: String, val emoji: String, val description: String) {
-    IMAGES("Images", "📸", "Photos, screenshots, and pictures"),
-    VIDEOS("Videos", "🎥", "Video recordings and clips"),
-    DOCUMENTS("Documents", "📄", "PDFs, Word files, and text documents"),
-    APK_FILES("APK Files", "📦", "Android installation packages"),
-    TRASH("Trash", "🗑️", "Temporary files, cache, and junk"),
-    OTHERS("Others", "📂", "Other files and folders");
+enum class FileCategory(val displayName: String, val description: String) {
+    IMAGES("Images", "Photos, screenshots, and pictures"),
+    VIDEOS("Videos", "Video recordings and clips"),
+    DOCUMENTS("Documents", "PDFs, Word files, and text documents"),
+    APK_FILES("APK Files", "Android installation packages"),
+    TRASH("Trash", "Temporary files, cache, and junk"),
+    OTHERS("Others", "Other files and folders");
 
     companion object {
         /**
@@ -104,7 +104,6 @@ data class Suggestion(
     val id: String,
     val title: String,
     val description: String,
-    val emoji: String,
     val estimatedSpace: Long,
     val fileCount: Int,
     val safetyLevel: SafetyLevel,
@@ -113,10 +112,10 @@ data class Suggestion(
     val estimatedSpaceFormatted: String get() = formatSize(estimatedSpace)
 }
 
-enum class SafetyLevel(val label: String, val emoji: String) {
-    SAFE("Safe", "🟢"),
-    MODERATE("Moderate", "🟡"),
-    CAREFUL("Careful", "🟠")
+enum class SafetyLevel(val label: String) {
+    SAFE("Safe"),
+    MODERATE("Moderate"),
+    CAREFUL("Careful")
 }
 
 enum class SuggestionAction {

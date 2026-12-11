@@ -3,6 +3,9 @@ package com.aicleaner.ai
 import android.util.Log
 import com.aicleaner.ai.provider.*
 import com.aicleaner.tools.ToolRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /**
@@ -14,6 +17,7 @@ class AgentEngine(
 ) {
     companion object {
         private const val TAG = "AgentEngine"
+        private const val PERF_TAG = "AgentPerf"
         private const val MAX_ITERATIONS = 20
     }
 
@@ -24,28 +28,45 @@ class AgentEngine(
         provider: AIProvider,
         userRequest: String,
         userName: String = "",
+        history: List<Message> = emptyList(),
+        storageSnapshot: String? = null,
         onStep: (AgentStep) -> Unit = {}
     ): AgentResult {
-        val messages = mutableListOf<Message>()
+        val messages = history.toMutableList()
         val steps = mutableListOf<AgentStep>()
         var iteration = 0
+        val startedAt = System.nanoTime()
+        var llmMs = 0L
+        var toolMs = 0L
+        // Satu baris ringkas per run supaya kecepatan bisa dibandingkan antar versi (logcat tag AgentPerf)
+        fun logPerf(outcome: String) {
+            val totalMs = (System.nanoTime() - startedAt) / 1_000_000
+            Log.i(PERF_TAG, "run outcome=$outcome iterations=$iteration llm_ms=$llmMs tool_ms=$toolMs total_ms=$totalMs")
+        }
 
         messages.add(Message(role = "user", content = userRequest))
 
         val toolDefs = tools.getToolDefinitions()
-        val systemPrompt = getSystemPrompt(userName)
+        val systemPrompt = getSystemPrompt(userName) + storageSnapshotSection(storageSnapshot)
 
         while (iteration < MAX_ITERATIONS) {
             iteration++
             Log.d(TAG, "Iteration $iteration")
 
             try {
-                val response = provider.chat(ChatRequest(
-                    messages = messages,
-                    tools = toolDefs,
-                    systemPrompt = systemPrompt,
-                    maxTokens = 4096
-                ))
+                // Provider memakai OkHttp blocking; jangan jalan di main thread
+                val llmStart = System.nanoTime()
+                val response = withContext(Dispatchers.IO) {
+                    provider.chat(ChatRequest(
+                        messages = messages.toList(),
+                        tools = toolDefs,
+                        systemPrompt = systemPrompt,
+                        maxTokens = 4096
+                    ))
+                }
+                val callMs = (System.nanoTime() - llmStart) / 1_000_000
+                llmMs += callMs
+                Log.i(PERF_TAG, "llm iteration=$iteration ms=$callMs tool_calls=${response.toolCalls.size}")
 
                 if (!response.hasToolCalls) {
                     val step = AgentStep(
@@ -55,6 +76,7 @@ class AgentEngine(
                     )
                     steps.add(step)
                     onStep(step)
+                    logPerf("ok")
 
                     return AgentResult(
                         success = true,
@@ -82,15 +104,19 @@ class AgentEngine(
                     steps.add(step)
                     onStep(step)
 
+                    val toolStart = System.nanoTime()
                     val result = tools.execute(toolCall)
+                    val oneToolMs = (System.nanoTime() - toolStart) / 1_000_000
+                    toolMs += oneToolMs
+                    Log.i(PERF_TAG, "tool iteration=$iteration name=${toolCall.name} ms=$oneToolMs success=${result.success} chars=${result.output.length}")
                     Log.d(TAG, "Tool ${toolCall.name}: success=${result.success}, output=${result.output.take(100)}")
 
                     step.result = result.output
                     step.success = result.success
                     step.content = if (result.success) {
-                        "✅ ${toolCall.name}: ${result.output.take(100)}"
+                        "${toolCall.name}: ${result.output.take(100)}"
                     } else {
-                        "❌ ${toolCall.name}: ${result.error}"
+                        "${toolCall.name} gagal: ${result.error}"
                     }
                     onStep(step)
 
@@ -101,18 +127,23 @@ class AgentEngine(
                     ))
                 }
 
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error in iteration $iteration: ${e.message}")
+                val reason = e.message ?: e.javaClass.simpleName
+                Log.e(TAG, "Error in iteration $iteration: $reason", e)
+                logPerf("error")
                 return AgentResult(
                     success = false,
-                    finalResponse = "Error: ${e.message}",
+                    finalResponse = "Error: $reason",
                     steps = steps,
                     iterations = iteration,
-                    error = e.message
+                    error = reason
                 )
             }
         }
 
+        logPerf("max_iterations")
         return AgentResult(
             success = false,
             finalResponse = "Reached maximum iterations ($MAX_ITERATIONS). Task may be incomplete.",
@@ -120,6 +151,20 @@ class AgentEngine(
             iterations = iteration,
             error = "Max iterations exceeded"
         )
+    }
+
+    private fun storageSnapshotSection(snapshot: String?): String {
+        if (snapshot.isNullOrBlank()) return ""
+        return """
+
+
+CURRENT STORAGE SNAPSHOT (from the app's local file index, already up to date):
+$snapshot
+
+HOW TO USE THE SNAPSHOT:
+- For "scan", overview, or "what takes space" requests, answer directly from the snapshot. Do NOT call get_storage_summary or other tools first.
+- Call tools only for details the snapshot does not contain (a specific folder's contents, a specific search).
+- Numbers in the snapshot are measured, so quote them as they are. "Possible duplicates" are unverified: say so."""
     }
 
     /**
@@ -139,7 +184,7 @@ PERSONALITY:
 - Use Indonesian slang naturally (lo/gw, dong, sih, nih, ya, bro)
 - Be warm and slightly playful, but still helpful and efficient
 - Keep responses SHORT and conversational — like texting a friend
-- Use emoji sparingly (1-2 per message max)
+- Never use emoji or emoticons; plain text only
 - Never say "I'm an AI" or break character
 - You're the cool friend who happens to be really good at cleaning phones
 $nameContext
@@ -148,8 +193,8 @@ YOUR JOB:
 Help users clean, organize, and manage their phone storage. You have access to tools that can scan, find, and manage files on their Android device.
 
 AVAILABLE TOOLS:
-- list_directory: List files in a directory with sizes
-- find_files: Find files by name, size, type
+- list_directory: List a folder's subfolders and files with sizes (instant, from the index)
+- find_files: Find files by name, size, category, age; returns totals for all matches (instant, from the index)
 - get_file_info: Get details about a specific file
 - delete_file: Delete files or directories
 - move_file: Move/rename files
@@ -162,7 +207,7 @@ RESPONSE STYLE:
 - Format file sizes nicely (MB/GB, not bytes)
 - When suggesting cleanup, be specific: "Ada 2.3GB file sampah, mau gw bersihin?"
 - Always ask before deleting anything
-- After cleaning, celebrate briefly: "Done! Storage lo naik 15% 🎉"
+- After cleaning, celebrate briefly: "Done! Storage lo naik 15%"
 - If user says "gas" or "bersihin semua" → proceed with cleanup
 
 RULES:

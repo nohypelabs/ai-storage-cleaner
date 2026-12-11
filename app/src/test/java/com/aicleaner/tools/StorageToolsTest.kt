@@ -42,7 +42,8 @@ class StorageToolsTest {
         val result = tool.execute(args)
 
         assertTrue(result.success)
-        assertTrue(result.output.contains("/sdcard/Download"))
+        // /sdcard di-resolve ke path asli karena ls/find tidak mengikuti symlink
+        assertTrue(result.output.contains("/storage/emulated/0/Download"))
     }
 
     // ==================== find_files ====================
@@ -157,6 +158,11 @@ class StorageToolsTest {
             "ls; rm -rf /",
             "echo hello && rm -rf /",
             "ls | rm -rf /",
+            "find /sdcard -name '*.tmp' -delete",
+            "find /sdcard -exec rm {} +",
+            "env rm -rf /sdcard/Download",
+            "sed -i s/a/b/ /sdcard/file.txt",
+            "ls /sdcard & rm -rf /sdcard/Download",
             "cat /sdcard > /dev/null"
         )
 
@@ -176,7 +182,10 @@ class StorageToolsTest {
             "ls /sdcard",
             "find /sdcard -name '*.apk'",
             "du -sh /sdcard/*",
-            "df -h /sdcard"
+            "df -h /sdcard",
+            "find /sdcard -type f -size +100M | sort | head -20",
+            "du -sk /sdcard/DCIM | sort -rn",
+            "grep -c 'a|b' /sdcard/notes.txt"
         )
 
         safe.forEach { cmd ->

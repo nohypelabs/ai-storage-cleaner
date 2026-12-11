@@ -6,6 +6,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,7 +47,7 @@ fun CategoryDetailScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(category.emoji, fontSize = 48.sp)
+                AppIcon(category.icon, 48.dp)
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     category.displayName,
@@ -119,7 +123,7 @@ fun CategoryDetailScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("✨", fontSize = 48.sp)
+                    AppIcon(Icons.Outlined.AutoAwesome, 48.dp)
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         "Everything looks good!",
@@ -161,16 +165,7 @@ fun FindingCard(finding: Finding) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Icon based on finding type
-            val icon = when (finding.type) {
-                FindingType.DUPLICATE -> "🔄"
-                FindingType.OLD_FILE -> "📅"
-                FindingType.LARGE_FILE -> "📏"
-                FindingType.UNUSED_FILE -> "💤"
-                FindingType.SCREENSHOT -> "📸"
-                FindingType.CLUTTER -> "🗑️"
-            }
-
-            Text(icon, fontSize = 24.sp)
+            AppIcon(finding.type.icon, 24.dp)
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
@@ -206,7 +201,7 @@ fun FileItem(file: FileEntry) {
                 .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(file.category.emoji, fontSize = 20.sp)
+            AppIcon(file.category.icon, 20.dp)
             Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {

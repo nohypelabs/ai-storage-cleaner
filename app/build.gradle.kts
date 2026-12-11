@@ -15,6 +15,10 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        // Alamat server proxy AI; ganti lewat gradle.properties atau -Pberesin.serverUrl=...
+        val serverUrl = (project.findProperty("beresin.serverUrl") as String?) ?: "http://10.0.2.2:3000"
+        buildConfigField("String", "SERVER_BASE_URL", "\"$serverUrl\"")
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -35,12 +39,24 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // Sama seperti release (R8, tidak debuggable) tapi pakai kunci debug dan config jaringan debug,
+        // supaya bisa dipasang langsung ke HP buat ukur performa. Bukan untuk dirilis.
+        create("benchmark") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+        }
+    }
+
+    sourceSets {
+        getByName("benchmark").res.srcDir("src/debug/res")
     }
 
     externalNativeBuild {
         cmake {
             path = file("src/main/jni/CMakeLists.txt")
-            version = "3.22.1"
+            // "+" = minimal 3.22.1, supaya CMake bawaan Termux (lebih baru) ikut diterima
+            version = "3.22.1+"
         }
     }
 
@@ -55,6 +71,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {
@@ -68,6 +85,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.activity:activity-compose:1.9.3")
+    // Play Services (lewat Billing) menarik Fragment lama; Activity Result API butuh >= 1.3.0
+    implementation("androidx.fragment:fragment:1.8.5")
 
     // Compose
     implementation(platform("androidx.compose:compose-bom:2024.12.01"))

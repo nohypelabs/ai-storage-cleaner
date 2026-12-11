@@ -4,9 +4,13 @@ import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 /**
@@ -16,7 +20,7 @@ import java.util.concurrent.TimeUnit
  */
 class ServerProvider(
     private val serverUrl: String,
-    private val provider: String = "openai",
+    private val provider: String = "",  // kosong = server pakai provider default-nya
     private val installId: String,
     private val premiumToken: String = "",
     private val turnId: String,
@@ -26,10 +30,12 @@ class ServerProvider(
 
     companion object {
         private const val TAG = "ServerProvider"
+        private const val CONNECT_TIMEOUT_SECONDS = 8L
+        private const val CONNECT_ATTEMPTS = 3
     }
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
@@ -40,7 +46,7 @@ class ServerProvider(
     override suspend fun chat(request: ChatRequest): ChatResponse {
         val body = buildRequestBody(request)
 
-        Log.d(TAG, "Calling server at $serverUrl/api/chat (provider: $provider)")
+        Log.d(TAG, "Calling server at $serverUrl/api/chat (provider: ${provider.ifBlank { "default" }})")
 
         val httpRequest = Request.Builder()
             .url("$serverUrl/api/chat")
@@ -56,7 +62,7 @@ class ServerProvider(
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
 
-        val response = client.newCall(httpRequest).execute()
+        val response = executeWithConnectRetry(httpRequest)
         val responseBody = response.body?.string()
             ?: throw Exception("Empty response from server")
 
@@ -73,7 +79,7 @@ class ServerProvider(
      */
     private fun buildRequestBody(request: ChatRequest): JSONObject {
         return JSONObject().apply {
-            put("provider", provider)
+            if (provider.isNotBlank()) put("provider", provider)
 
             // Messages
             put("messages", JSONArray().apply {
@@ -190,5 +196,24 @@ class ServerProvider(
             quota = quota,
             rawResponse = responseBody
         )
+    }
+
+    /**
+     * Retry only when the connection was never established (e.g. VPN tunnel still waking up).
+     * Nothing has reached the server at that point, so retrying cannot double-spend quota.
+     */
+    private fun executeWithConnectRetry(request: Request): Response {
+        var attempt = 1
+        while (true) {
+            try {
+                return client.newCall(request).execute()
+            } catch (e: IOException) {
+                val neverConnected = e is ConnectException ||
+                    (e is SocketTimeoutException && e.message?.startsWith("failed to connect") == true)
+                if (!neverConnected || attempt >= CONNECT_ATTEMPTS) throw e
+                Log.w(TAG, "Connect attempt $attempt failed, retrying: ${e.message}")
+                attempt++
+            }
+        }
     }
 }

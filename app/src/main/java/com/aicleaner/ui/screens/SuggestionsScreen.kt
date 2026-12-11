@@ -6,6 +6,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Lightbulb
+import androidx.compose.material.icons.outlined.Save
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,7 +46,7 @@ fun SuggestionsScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("💡", fontSize = 48.sp)
+                AppIcon(Icons.Outlined.Lightbulb, 48.dp)
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     "AI Suggestions",
@@ -76,7 +80,7 @@ fun SuggestionsScreen(
                         .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("💾", fontSize = 24.sp)
+                    AppIcon(Icons.Outlined.Save, 24.dp)
                     Spacer(modifier = Modifier.width(12.dp))
                     Column {
                         Text(
@@ -131,7 +135,7 @@ fun SuggestionDetailCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(suggestion.emoji, fontSize = 32.sp)
+                AppIcon(suggestion.icon, 32.dp)
                 Spacer(modifier = Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -191,10 +195,7 @@ fun SuggestionDetailCard(
 
                 // Safety level
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        suggestion.safetyLevel.emoji,
-                        fontSize = 14.sp
-                    )
+                    SafetyDot(suggestion.safetyLevel, 14.dp * 0.6f)
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         suggestion.safetyLevel.label,
@@ -242,7 +243,7 @@ fun PreviewScreen(
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(suggestion.emoji, fontSize = 48.sp)
+                AppIcon(suggestion.icon, 48.dp)
                 Spacer(modifier = Modifier.height(12.dp))
                 Text(
                     preview.title,

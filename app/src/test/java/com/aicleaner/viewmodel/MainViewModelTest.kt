@@ -108,11 +108,11 @@ class MainViewModelTest {
         // Simulate update after execution
         step.result = "Deleted successfully"
         step.success = true
-        step.content = "✅ delete_file: Deleted successfully"
+        step.content = "delete_file: Deleted successfully"
 
         assertEquals("Deleted successfully", step.result)
         assertTrue(step.success == true)
-        assertTrue(step.content.contains("✅"))
+        assertTrue(step.content.startsWith("delete_file:"))
     }
 
     @Test
@@ -126,10 +126,10 @@ class MainViewModelTest {
 
         step.result = "Permission denied"
         step.success = false
-        step.content = "❌ delete_file: Permission denied"
+        step.content = "delete_file gagal: Permission denied"
 
         assertFalse(step.success == true)
-        assertTrue(step.content.contains("❌"))
+        assertTrue(step.content.contains("gagal"))
     }
 
     // ==================== StepType Tests ====================

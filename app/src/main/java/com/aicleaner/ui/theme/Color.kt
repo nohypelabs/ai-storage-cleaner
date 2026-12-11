@@ -2,26 +2,32 @@ package com.aicleaner.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-val Primary = Color(0xFF14D8A6)
-val PrimaryDark = Color(0xFF0EA57F)
-val PrimaryLight = Color(0xFFBFF7E8)
+// Palet "kertas hangat": latar krem, kartu putih/abu lembut, teks tinta, aksen terakota.
+val Ink = Color(0xFF1A1A18)
+val Paper = Color(0xFFF5F4EF)
+val PaperDeep = Color(0xFFECEAE4)
+val Clay = Color(0xFFD97757)
 
-val AccentGreen = Color(0xFF2FEA8A)
-val AccentGreenLight = Color(0xFFC9F9DF)
-val AccentOrange = Color(0xFFFFB545)
-val AccentOrangeLight = Color(0xFFFFE3B1)
-val AccentRed = Color(0xFFFF5C72)
-val AccentRedLight = Color(0xFFFFD0D8)
-val AccentCyan = Color(0xFF5AD7FF)
+val Primary = Clay
+val PrimaryDark = Color(0xFFB85C3E)
+val PrimaryLight = Color(0xFFF6E0D6)
 
-val BackgroundLight = Color(0xFFF4F7F4)
-val BackgroundDark = Color(0xFF080A09)
+val AccentGreen = Color(0xFF5E8C6A)
+val AccentGreenLight = Color(0xFFDDEBE0)
+val AccentOrange = Clay
+val AccentOrangeLight = Color(0xFFF6E0D6)
+val AccentRed = Color(0xFFC2412D)
+val AccentRedLight = Color(0xFFFBE9E4)
+val AccentCyan = Color(0xFF6A8CAF)
+
+val BackgroundLight = Paper
+val BackgroundDark = Color(0xFF1F1E1C)
 val SurfaceLight = Color(0xFFFFFFFF)
-val SurfaceDark = Color(0xFF111614)
-val SurfaceRaisedLight = Color(0xFFF9FCFA)
-val SurfaceRaisedDark = Color(0xFF18201D)
+val SurfaceDark = Color(0xFF2C2B28)
+val SurfaceRaisedLight = PaperDeep
+val SurfaceRaisedDark = Color(0xFF353430)
 
-val TextPrimaryLight = Color(0xFF101714)
-val TextSecondaryLight = Color(0xFF5D6B64)
-val TextPrimaryDark = Color(0xFFF0F7F3)
-val TextSecondaryDark = Color(0xFFA7B6AE)
+val TextPrimaryLight = Ink
+val TextSecondaryLight = Color(0xFF73726C)
+val TextPrimaryDark = Color(0xFFF0EEE6)
+val TextSecondaryDark = Color(0xFFA6A49C)

@@ -5,11 +5,15 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.aicleaner.BuildConfig
+import com.aicleaner.index.StorageIndex
+import java.io.File
 import com.aicleaner.ai.AgentEngine
 import com.aicleaner.ai.AgentResult
 import com.aicleaner.ai.AgentStep
 import com.aicleaner.ai.provider.AIProvider
 import com.aicleaner.ai.provider.ClaudeProvider
+import com.aicleaner.ai.provider.Message
 import com.aicleaner.ai.provider.OpenAICompatibleProvider
 import com.aicleaner.ai.provider.QuotaStatus
 import com.aicleaner.ai.provider.ServerProvider
@@ -70,13 +74,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_QUOTA_TOTAL = "quota_total"
         private const val KEY_QUOTA_RESET_AT = "quota_reset_at"
         private const val FREE_DAILY_QUOTA = 20
-        private const val SERVER_BASE_URL = "http://192.168.100.140:3000"
-        private const val APP_VERSION = "1.0.0"
+        private const val MAX_HISTORY_MESSAGES = 20
+        private const val STORAGE_ROOT = "/storage/emulated/0"
+        private const val SERVER_BASE_URL = BuildConfig.SERVER_BASE_URL
+        private const val APP_VERSION = BuildConfig.VERSION_NAME
     }
 
     // Core components
     private val shell = ShellEngine(app)
-    private val tools = ToolRegistry(shell)
+    private val index = StorageIndex(File(STORAGE_ROOT))
+    private val tools = ToolRegistry(shell, index)
     private val agent = AgentEngine(tools)
     private val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -133,6 +140,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _setupMessage = MutableStateFlow("")
     val setupMessage: StateFlow<String> = _setupMessage
 
+    // Dikirim ulang ke model supaya "bersihin semua" nyambung ke hasil scan sebelumnya
+    private val conversation = mutableListOf<Message>()
+
     private var setupJob: Job? = null
     private var agentJob: Job? = null
 
@@ -142,6 +152,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(500) // Small delay for UI to settle
             startGreeting()
         }
+        // Bangun index di latar supaya permintaan pertama tidak menunggu scan
+        viewModelScope.launch { runCatching { index.snapshot() } }
     }
 
     /**
@@ -152,16 +164,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // First time — ask for name
             _uiState.value = UiState.Onboarding
             addAgentMessageWithDelay(
-                "Halo! 👋 Gw Dora, AI assistant yang bakal bantuin HP lo tetep enteng dan rapi."
+                "Halo! Gw Dora, AI assistant yang bakal bantuin HP lo tetep enteng dan rapi."
             )
             addAgentMessageWithDelay(
-                "Panggilannya siapa nih? Biar gw bisa nyapa lo nanti 😊"
+                "Panggilannya siapa nih? Biar gw bisa nyapa lo nanti."
             )
         } else {
             // Returning user — greet with name
             _uiState.value = UiState.Ready
             addAgentMessageWithDelay(
-                "Halo ${userName}! 👋 Gw Dora, siap beresin HP lo hari ini."
+                "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini."
             )
             showDefaultSuggestions()
         }
@@ -184,7 +196,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Respond with name
         viewModelScope.launch {
             delay(800)
-            addAgentMessage("Asik, kenalan sama $userName! 🎉")
+            addAgentMessage("Asik, kenalan sama $userName!")
             delay(600)
             addAgentMessage(
                 "Oke $userName, gw siap bantuin lo. HP lo ada yang mau dibersihin? " +
@@ -313,7 +325,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return when (providerType) {
             "mimo" -> ServerProvider(
                 serverUrl = baseUrl.ifBlank { SERVER_BASE_URL },
-                provider = "openai",
+                provider = "", // server yang memilih model (DEFAULT_PROVIDER)
                 installId = installId,
                 premiumToken = premiumToken,
                 turnId = turnId,
@@ -361,7 +373,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (apiKey.isBlank() && providerType != "mimo") {
             Log.w(TAG, "No API key for provider: $providerType")
             addUserMessage(userRequest)
-            addAgentMessage("⚠️ API key belum di-set. Tap ⚙️ di pojok kanan atas buat konfigurasi ya.")
+            addAgentMessage("API key belum di-set. Buka Pengaturan di pojok kiri atas buat konfigurasi ya.")
             return
         }
 
@@ -382,11 +394,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val provider = createProvider(turnId)
                 Log.d(TAG, "Provider created: ${provider.name}")
 
+                val snapshotStarted = System.currentTimeMillis()
+                val storageSnapshot = runCatching {
+                    index.snapshot().summaryText(System.currentTimeMillis())
+                }.getOrNull()
+                Log.i("AgentPerf", "snapshot_wait ms=${System.currentTimeMillis() - snapshotStarted}")
+
                 Log.d(TAG, "Calling agent.run()...")
                 val result = agent.run(
                     provider = provider,
                     userRequest = userRequest,
                     userName = userName,
+                    history = conversation.toList(),
+                    storageSnapshot = storageSnapshot,
                     onStep = { step ->
                         val currentSteps = _agentSteps.value.toMutableList()
                         val existingIndex = currentSteps.indexOfFirst {
@@ -412,6 +432,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 Log.d(TAG, "Agent result: ${result.finalResponse.take(100)}")
+                if (result.success) {
+                    conversation.add(Message(role = "user", content = userRequest))
+                    conversation.add(Message(role = "assistant", content = result.finalResponse))
+                    while (conversation.size > MAX_HISTORY_MESSAGES) conversation.removeAt(0)
+                }
                 _pendingActions.value = tools.getPendingActions()
 
                 // Add agent response
@@ -447,9 +472,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _pendingActions.value = tools.getPendingActions()
             addAgentMessage(
                 if (result.success) {
-                    "✅ ${result.output}"
+                    result.output
                 } else {
-                    "❌ Gagal jalanin aksi: ${result.error ?: result.output}"
+                    "Gagal jalanin aksi: ${result.error ?: result.output}"
                 }
             )
         }
@@ -502,6 +527,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Clear chat history and restart greeting.
      */
     fun clearChat() {
+        conversation.clear()
         _chatMessages.value = emptyList()
         _agentSteps.value = emptyList()
         _suggestions.value = emptyList()
@@ -548,12 +574,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun formatUserFacingError(message: String): String {
         return when {
             message.contains("402") || message.contains("quota_exceeded", ignoreCase = true) ->
-                "⚠️ Kuota gratis hari ini habis. Upgrade premium buat lanjut unlimited."
+                "Kuota gratis hari ini habis. Upgrade premium buat lanjut unlimited."
             message.contains("429") || message.contains("rate_limited", ignoreCase = true) ->
-                "⚠️ Kebanyakan request bentar ini. Tunggu sebentar, terus coba lagi."
+                "Kebanyakan request bentar ini. Tunggu sebentar, terus coba lagi."
             message.contains("401") || message.contains("install id", ignoreCase = true) ->
-                "⚠️ Sesi app belum valid. Tutup-buka app, lalu coba lagi."
-            else -> "❌ Error: $message"
+                "Sesi app belum valid. Tutup-buka app, lalu coba lagi."
+            else -> "Error: $message"
         }
     }
 }
