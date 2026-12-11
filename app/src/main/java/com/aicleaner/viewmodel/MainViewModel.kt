@@ -6,10 +6,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aicleaner.BuildConfig
+import com.aicleaner.index.IndexSnapshot
 import com.aicleaner.index.StorageIndex
 import java.io.File
 import com.aicleaner.ai.AgentEngine
 import com.aicleaner.ai.AgentResult
+import com.aicleaner.ai.splitFollowUps
 import com.aicleaner.ai.AgentStep
 import com.aicleaner.ai.provider.AIProvider
 import com.aicleaner.ai.provider.ClaudeProvider
@@ -21,6 +23,8 @@ import com.aicleaner.auth.Account
 import com.aicleaner.auth.AuthClient
 import com.aicleaner.auth.AuthException
 import com.aicleaner.engine.ShellEngine
+import com.aicleaner.scanner.FileCategory
+import com.aicleaner.ui.screens.formatSize
 import com.aicleaner.history.ChatHistoryStore
 import com.aicleaner.history.ChatSession
 import com.aicleaner.history.ChatSessionSummary
@@ -89,6 +93,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val FREE_DAILY_QUOTA = 20
         private const val MAX_HISTORY_MESSAGES = 20
         private const val MAX_TITLE_CHARS = 60
+        private const val MIN_JUNK_TO_SUGGEST = 10L * 1024 * 1024
         private const val STORAGE_ROOT = "/storage/emulated/0"
         private const val SERVER_BASE_URL = BuildConfig.SERVER_BASE_URL
         private const val APP_VERSION = BuildConfig.VERSION_NAME
@@ -117,6 +122,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Suggestion chips
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
     val suggestions: StateFlow<List<String>> = _suggestions
+    private var storageSuggestionsShown = false
 
     // API Config — server-hosted MiMo by default, no user API key needed
     private var apiKey = prefs.getString(KEY_API_KEY, "") ?: ""
@@ -186,6 +192,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _currentSessionId = MutableStateFlow(sessionId)
     val currentSessionId: StateFlow<String> = _currentSessionId
 
+    // Snapshot index untuk tab Ringkasan dan File; null selama belum pernah terbaca
+    private val _storage = MutableStateFlow<IndexSnapshot?>(null)
+    val storage: StateFlow<IndexSnapshot?> = _storage
+    private var storageJob: Job? = null
+
     private var setupJob: Job? = null
     private var agentJob: Job? = null
     private var greetingJob: Job? = null
@@ -200,7 +211,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _chatSessions.value = withContext(historyDispatcher) { history.list() }
         }
         // Bangun index di latar supaya permintaan pertama tidak menunggu scan
-        viewModelScope.launch { runCatching { index.snapshot() } }
+        refreshStorage()
+    }
+
+    /** Ambil snapshot index terbaru untuk layar. Murah kalau index masih segar. */
+    fun refreshStorage() {
+        if (storageJob?.isActive == true) return
+        storageJob = viewModelScope.launch {
+            runCatching { index.snapshot() }.onSuccess {
+                _storage.value = it
+                // Pilihan yang disusun dari penyimpanan ikut angka terbaru
+                if (storageSuggestionsShown) showStorageSuggestions()
+            }
+        }
     }
 
     /**
@@ -222,7 +245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             addAgentMessageWithDelay(
                 "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini."
             )
-            showDefaultSuggestions()
+            showStorageSuggestions()
         }
     }
 
@@ -250,38 +273,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "Atau mau gw scan dulu aja?"
             )
             _uiState.value = UiState.Ready
-            showDefaultSuggestions()
+            showStorageSuggestions()
         }
     }
 
     /**
-     * Show default suggestion chips.
+     * Pilihan pembuka dan cadangan: disusun dari isi penyimpanan saat ini, bukan daftar tetap.
+     * Setelah asisten menjawab, pilihan dari jawabannya yang dipakai (lihat [splitFollowUps]).
      */
-    private fun showDefaultSuggestions() {
-        _suggestions.value = listOf(
-            "Scan HP gw",
-            "Cari file sampah",
-            "Cari foto duplikat",
-            "Rapihin folder Download"
-        )
+    private fun showStorageSuggestions() {
+        storageSuggestionsShown = true
+        _suggestions.value = storageSuggestions(_storage.value)
     }
 
-    /**
-     * Show suggestions after scan results.
-     */
-    private fun showPostScanSuggestions() {
-        _suggestions.value = listOf(
-            "Bersihin semua",
-            "Cuma bersihin yang gede dulu",
-            "Cari duplikat juga",
-            "Lihat detail"
-        )
+    private fun storageSuggestions(snapshot: IndexSnapshot?): List<String> {
+        if (snapshot == null || !snapshot.rootReadable || snapshot.files.isEmpty()) {
+            return listOf("Scan HP gw", "Cari file sampah", "Cari foto duplikat")
+        }
+        val categories = snapshot.byCategory()
+        fun sizeOf(category: FileCategory) = categories.firstOrNull { it.first == category }?.second ?: 0L
+        val junk = sizeOf(FileCategory.TRASH) + sizeOf(FileCategory.APK_FILES)
+        val media = categories.firstOrNull { it.first == FileCategory.VIDEOS || it.first == FileCategory.IMAGES }
+        val topFolder = snapshot.childFolders(snapshot.root).firstOrNull { it.size > 0 }
+        return listOfNotNull(
+            if (junk >= MIN_JUNK_TO_SUGGEST) "Bersihin ${formatSize(junk)} file sampah" else null,
+            when (media?.first) {
+                FileCategory.VIDEOS -> "Cari video paling gede"
+                FileCategory.IMAGES -> "Cari foto duplikat"
+                else -> null
+            },
+            topFolder?.let { "Bedah folder ${it.path.substringAfterLast('/')}" },
+            "Scan HP gw"
+        ).take(3)
     }
 
     /**
      * Clear suggestions (while agent is running).
      */
     fun clearSuggestions() {
+        storageSuggestionsShown = false
         _suggestions.value = emptyList()
     }
 
@@ -549,9 +579,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 Log.d(TAG, "Agent result: ${result.finalResponse.take(100)}")
+                val reply = splitFollowUps(result.finalResponse)
                 if (result.success) {
                     conversation.add(Message(role = "user", content = userRequest))
-                    conversation.add(Message(role = "assistant", content = result.finalResponse))
+                    conversation.add(Message(role = "assistant", content = reply.text))
                     while (conversation.size > MAX_HISTORY_MESSAGES) conversation.removeAt(0)
                 }
                 _pendingActions.value = tools.getPendingActions()
@@ -563,7 +594,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 // Add agent response
                 addAgentMessage(
-                    if (result.success) result.finalResponse
+                    if (result.success) reply.text
                     else formatUserFacingError(result.error ?: result.finalResponse)
                 )
                 if (_pendingActions.value.isNotEmpty()) {
@@ -571,14 +602,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 persistSession()
 
-                // Show contextual suggestions after response
+                // Pilihan lanjutan dari jawaban asisten; kalau tidak ada, dari isi penyimpanan
                 delay(300)
-                if (userRequest.lowercase().let {
-                    it.contains("scan") || it.contains("bersih") || it.contains("clean")
-                }) {
-                    showPostScanSuggestions()
+                if (result.success && reply.followUps.isNotEmpty()) {
+                    storageSuggestionsShown = false
+                    _suggestions.value = reply.followUps
                 } else {
-                    showDefaultSuggestions()
+                    showStorageSuggestions()
                 }
 
                 _uiState.value = UiState.Ready
@@ -591,7 +621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 addAgentMessage(formatUserFacingError(e.message ?: e.javaClass.simpleName))
                 persistSession()
                 _uiState.value = UiState.Ready
-                showDefaultSuggestions()
+                showStorageSuggestions()
             }
         }
     }
@@ -642,7 +672,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         agentJob?.cancel()
         agentJob = null
         _uiState.value = UiState.Ready
-        showDefaultSuggestions()
+        showStorageSuggestions()
     }
 
     /**
@@ -664,7 +694,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         conversation.clear()
         _chatMessages.value = emptyList()
         _agentSteps.value = emptyList()
-        _suggestions.value = emptyList()
+        clearSuggestions()
         greetingJob = viewModelScope.launch {
             startGreeting()
         }
@@ -715,7 +745,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _agentSteps.value = emptyList()
             _chatMessages.value = session.messages
             _uiState.value = UiState.Ready
-            showDefaultSuggestions()
+            showStorageSuggestions()
         }
     }
 
