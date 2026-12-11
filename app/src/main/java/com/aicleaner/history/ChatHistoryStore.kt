@@ -1,6 +1,7 @@
 package com.aicleaner.history
 
 import com.aicleaner.ai.provider.Message
+import com.aicleaner.viewmodel.AgentMessageKind
 import com.aicleaner.viewmodel.ChatMessage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,7 +42,7 @@ class ChatHistoryStore(private val dir: File) {
                     when (msg) {
                         is ChatMessage.User -> item.put("type", "user").put("text", msg.text)
                         is ChatMessage.Agent -> item.put("type", "agent").put("text", msg.text)
-                            .put("success", msg.success)
+                            .put("success", msg.success).put("kind", msg.kind.key)
                         is ChatMessage.System -> item.put("type", "system").put("text", msg.text)
                     }
                     put(item)
@@ -95,7 +96,8 @@ class ChatHistoryStore(private val dir: File) {
                         "agent" -> ChatMessage.Agent(
                             text = text,
                             success = item.optBoolean("success", true),
-                            timestamp = timestamp
+                            timestamp = timestamp,
+                            kind = AgentMessageKind.fromKey(item.optString("kind"))
                         )
                         "system" -> ChatMessage.System(text, timestamp)
                         else -> null

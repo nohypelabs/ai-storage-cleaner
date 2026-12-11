@@ -1,6 +1,7 @@
 package com.aicleaner.history
 
 import com.aicleaner.ai.provider.Message
+import com.aicleaner.viewmodel.AgentMessageKind
 import com.aicleaner.viewmodel.ChatMessage
 import org.junit.Assert.*
 import org.junit.Rule
@@ -20,7 +21,7 @@ class ChatHistoryStoreTest {
         title = "Scan HP gw",
         updatedAt = updatedAt,
         messages = listOf(
-            ChatMessage.Agent(text = "Halo!", timestamp = 1L),
+            ChatMessage.Agent(text = "Halo!", timestamp = 1L, kind = AgentMessageKind.GREETING),
             ChatMessage.User(text = "Scan HP gw", timestamp = 2L),
             ChatMessage.Agent(text = "Gagal \"konek\"\nbaris dua", success = false, timestamp = 3L),
             ChatMessage.System(text = "info", timestamp = 4L)

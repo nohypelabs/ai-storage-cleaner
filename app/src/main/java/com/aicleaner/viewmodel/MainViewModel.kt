@@ -42,6 +42,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** Peran sebuah pesan asisten; menentukan ilustrasi kecil di atas bubble-nya. */
+enum class AgentMessageKind(val key: String) {
+    REPLY("reply"),
+    /** Sapaan pembuka percakapan. */
+    GREETING("greeting"),
+    /** Pengingat yang dikirim asisten tanpa diminta. */
+    NUDGE("nudge");
+
+    companion object {
+        fun fromKey(key: String?): AgentMessageKind = entries.firstOrNull { it.key == key } ?: REPLY
+    }
+}
+
 /**
  * A single message in the chat conversation.
  */
@@ -60,7 +73,8 @@ sealed class ChatMessage {
         val steps: List<AgentStep> = emptyList(),
         val success: Boolean = true,
         val iterations: Int = 0,
-        override val timestamp: Long = java.util.Date().time
+        override val timestamp: Long = java.util.Date().time,
+        val kind: AgentMessageKind = AgentMessageKind.REPLY
     ) : ChatMessage()
 
     /** System/info message (small, centered). */
@@ -237,7 +251,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // First time — ask for name
             _uiState.value = UiState.Onboarding
             addAgentMessageWithDelay(
-                "Halo! Gw Dora, AI assistant yang bakal bantuin HP lo tetep enteng dan rapi."
+                "Halo! Gw Dora, AI assistant yang bakal bantuin HP lo tetep enteng dan rapi.",
+                AgentMessageKind.GREETING
             )
             addAgentMessageWithDelay(
                 "Panggilannya siapa nih? Biar gw bisa nyapa lo nanti."
@@ -246,7 +261,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Returning user — greet with name
             _uiState.value = UiState.Ready
             addAgentMessageWithDelay(
-                "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini."
+                "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini.",
+                AgentMessageKind.GREETING
             )
             showStorageSuggestions()
         }
@@ -329,17 +345,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Add agent message with typing delay effect.
      */
-    private suspend fun addAgentMessageWithDelay(text: String) {
+    private suspend fun addAgentMessageWithDelay(text: String, kind: AgentMessageKind = AgentMessageKind.REPLY) {
         delay(600) // Simulate typing
-        addAgentMessage(text)
+        addAgentMessage(text, kind)
     }
 
     /**
      * Add agent message to chat.
      */
-    private fun addAgentMessage(text: String) {
+    private fun addAgentMessage(text: String, kind: AgentMessageKind = AgentMessageKind.REPLY) {
         val current = _chatMessages.value.toMutableList()
-        current.add(ChatMessage.Agent(text = text))
+        current.add(ChatMessage.Agent(text = text, kind = kind))
         _chatMessages.value = current
     }
 

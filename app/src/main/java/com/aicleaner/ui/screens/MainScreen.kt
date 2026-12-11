@@ -71,6 +71,7 @@ import com.aicleaner.auth.Account
 import com.aicleaner.auth.requestGoogleIdToken
 import com.aicleaner.history.ChatSessionSummary
 import com.aicleaner.ui.theme.*
+import com.aicleaner.viewmodel.AgentMessageKind
 import com.aicleaner.viewmodel.ChatMessage
 import com.aicleaner.viewmodel.MainViewModel
 import com.aicleaner.ui.theme.AppTheme
@@ -862,6 +863,7 @@ fun ChatScreen(
                             text = message.text,
                             steps = message.steps,
                             success = message.success,
+                            kind = message.kind,
                             followUps = if (index == followUpHost) followUps else emptyList(),
                             onFollowUp = onSuggestionTap,
                             onCopy = { text ->
@@ -1441,17 +1443,35 @@ fun AgentBubble(
     text: String,
     steps: List<AgentStep> = emptyList(),
     success: Boolean = true,
+    kind: AgentMessageKind = AgentMessageKind.REPLY,
     followUps: List<String> = emptyList(),
     onFollowUp: (String) -> Unit = {},
     onCopy: ((String) -> Unit)? = null
 ) {
-    val canCopy = onCopy != null && text.isNotBlank()
+    // Sapaan tidak perlu tombol salin
+    val canCopy = onCopy != null && text.isNotBlank() && kind != AgentMessageKind.GREETING
     Surface(
         modifier = Modifier.fillMaxWidth().glass(CardShape),
         shape = CardShape,
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
         Column(modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp)) {
+            // Ilustrasi kecil di atas sapaan dan pengingat
+            val sketch = when (kind) {
+                AgentMessageKind.GREETING -> BroomSketch
+                AgentMessageKind.NUDGE -> NudgeSketch
+                AgentMessageKind.REPLY -> null
+            }
+            if (sketch != null) {
+                Icon(
+                    sketch,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 4.dp).size(52.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
             // Show steps summary if there are tool calls
             val toolSteps = steps.filter { it.type == StepType.TOOL_CALL }
             if (toolSteps.isNotEmpty()) {
