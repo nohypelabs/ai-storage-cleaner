@@ -151,11 +151,10 @@ private fun relativePath(snapshot: IndexSnapshot, path: String): String =
 
 // ==================== KERANGKA ====================
 
-/** Header tab selain chat: tombol pengaturan dan kapsul judul yang mengambang di atas daftar. */
+/** Header tab selain chat: tombol pengaturan dan logo yang mengambang di atas daftar. */
 @Composable
 internal fun PageHeader(
-    title: String,
-    subtitle: String,
+    isAgentRunning: Boolean,
     onSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
     statusBarHeight: Dp = 0.dp,
@@ -191,39 +190,7 @@ internal fun PageHeader(
                 }
             }
 
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    // Sisakan tempat untuk kapsul tombol di kiri
-                    .widthIn(max = 232.dp)
-                    .glass(PillShape, blur = true),
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = glassElevation(3.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp,
-                        maxLines = 1
-                    )
-                    Text(
-                        subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center))
         }
     }
 }
@@ -883,6 +850,8 @@ internal fun FilesTab(
                 )
             }
         }
+        // Header tidak lagi memuat judul, jadi nama folder yang sedang dibuka tampil di daftarnya
+        item(key = "here") { ListLabel(category?.label ?: folderLabel(snapshot, current)) }
         if (category != null && categoryCount > files.size) {
             item(key = "limit") {
                 ListLabel("${formatCount(files.size)} terbesar dari ${formatCount(categoryCount)} file")

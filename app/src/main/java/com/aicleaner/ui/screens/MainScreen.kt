@@ -331,9 +331,6 @@ fun MainScreen(
                 }
             }
 
-            val filesTitle = storage?.let { snapshot ->
-                filesCategory?.label ?: folderLabel(snapshot, filesDir ?: snapshot.root)
-            }
             // Jam dan ikon status tetap terbaca saat header disembunyikan
             Box(
                 modifier = Modifier
@@ -353,18 +350,7 @@ fun MainScreen(
             Box(modifier = Modifier.align(Alignment.TopCenter)) {
                 if (showTabs && tab != HomeTab.CHAT) {
                     PageHeader(
-                        title = when (tab) {
-                            HomeTab.SUMMARY -> "Penyimpanan"
-                            HomeTab.FILES -> "File"
-                            else -> "Riwayat"
-                        },
-                        subtitle = when (tab) {
-                            HomeTab.SUMMARY -> storage?.takeIf { it.totalSpace > 0 }?.let {
-                                "Terpakai ${formatSize(it.totalSpace - it.freeSpace)} dari ${formatSize(it.totalSpace)}"
-                            } ?: "Beresin"
-                            HomeTab.FILES -> filesTitle ?: "Beresin"
-                            else -> if (chatSessions.isEmpty()) "Belum ada chat" else "${chatSessions.size} chat tersimpan"
-                        },
+                        isAgentRunning = isAgentRunning,
                         onSettingsClick = { showSettingsDialog = true },
                         statusBarHeight = statusBarHeight,
                         compact = !tabBarShown,
@@ -372,8 +358,6 @@ fun MainScreen(
                 } else
                 BeresinHeader(
                     isPremium = isPremium,
-                    quotaRemaining = quotaRemaining,
-                    quotaTotal = quotaTotal,
                     isAgentRunning = isAgentRunning,
                     onPremiumClick = { showPremiumDialog = true },
                     onSettingsClick = { showSettingsDialog = true },
@@ -530,8 +514,6 @@ internal fun Modifier.headerFog(): Modifier {
 @Composable
 fun BeresinHeader(
     isPremium: Boolean,
-    quotaRemaining: Int,
-    quotaTotal: Int,
     isAgentRunning: Boolean,
     onPremiumClick: () -> Unit,
     onSettingsClick: () -> Unit,
@@ -573,39 +555,8 @@ fun BeresinHeader(
                 }
             }
 
-            // Judul mengambang
-            Surface(
-                modifier = Modifier.align(Alignment.Center).glass(PillShape, blur = true),
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = glassElevation(3.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .height(48.dp)
-                        .padding(horizontal = 20.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        "Beresin",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.sp
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        StatusPill(
-                            text = if (isAgentRunning) "Running" else "Ready",
-                            color = if (isAgentRunning) Clay else AccentGreen
-                        )
-                        Text(
-                            " · " + if (isPremium) "Premium" else "$quotaRemaining/$quotaTotal",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            // Logo mengambang; geraknya makin cepat selagi asisten bekerja
+            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center))
 
             // Belum premium: kapsul berlabel supaya jelas bisa di-upgrade. Sudah premium: tinggal lencana.
             val premiumSource = remember { MutableInteractionSource() }
@@ -690,24 +641,6 @@ internal val SideMenuIcon: ImageVector by lazy {
             moveTo(2.5f, 19.5f); horizontalLineTo(12f)
         }
     }.build()
-}
-
-@Composable
-private fun StatusPill(text: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
 }
 
 // ==================== PERMISSION SCREEN ====================
