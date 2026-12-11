@@ -85,6 +85,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import com.aicleaner.scanner.FileCategory
 import androidx.compose.ui.platform.LocalDensity
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -406,53 +409,24 @@ fun MainScreen(
         onDispose { LiquidGlassAmbient.paused = false }
     }
 
-    // Settings Dialog
-    if (showSettingsDialog) {
-        val account by viewModel.account.collectAsState()
-        val isSigningIn by viewModel.isSigningIn.collectAsState()
-        val authError by viewModel.authError.collectAsState()
-        val activity = LocalContext.current as? Activity
-        val scope = rememberCoroutineScope()
-        val appTheme by viewModel.appTheme.collectAsState()
-        SettingsDialog(
-            currentTheme = appTheme,
-            onThemeChange = { viewModel.setAppTheme(it) },
-            account = account,
-            googleSignInAvailable = viewModel.isGoogleSignInAvailable(),
-            isSigningIn = isSigningIn,
-            authError = authError,
-            onGoogleSignIn = {
-                viewModel.clearAuthError()
-                if (activity != null) {
-                    scope.launch {
-                        try {
-                            viewModel.signInWithGoogle(
-                                requestGoogleIdToken(activity, viewModel.getGoogleClientId())
-                            )
-                        } catch (e: GetCredentialCancellationException) {
-                            // User menutup pemilih akun: bukan error
-                        } catch (e: Exception) {
-                            viewModel.onGoogleSignInFailed("Login Google gagal. Coba lagi.")
-                        }
-                    }
-                }
-            },
-            onSignOut = { viewModel.signOut() },
-            currentProvider = viewModel.getProviderType(),
-            currentKey = viewModel.getApiKey(),
-            currentModel = viewModel.getModel(),
-            currentBaseUrl = viewModel.getBaseUrl(),
-            onDismiss = { showSettingsDialog = false },
-            onSave = { provider, key, model, baseUrl ->
-                viewModel.saveConfig(provider, key, model, baseUrl)
-                showSettingsDialog = false
-            }
-        )
+    // Panel disusun sekali di latar setelah layar utama tampil, supaya frame pertama saat dibuka ringan
+    var settingsWarm by remember { mutableStateOf(false) }
+    var premiumWarm by remember { mutableStateOf(false) }
+    LaunchedEffect(showTabs) {
+        if (showTabs) {
+            delay(PanelWarmDelayMs)
+            settingsWarm = true
+            delay(PanelWarmDelayMs / 2)
+            premiumWarm = true
+        }
     }
-
-    if (showPremiumDialog) {
+    if (settingsWarm || showSettingsDialog) {
+        SettingsPanel(viewModel, open = showSettingsDialog, onClose = { showSettingsDialog = false })
+    }
+    if (premiumWarm || showPremiumDialog) {
         PremiumDialog(
-            installId = viewModel.getInstallId(),
+            open = showPremiumDialog,
+            installId = remember { viewModel.getInstallId() },
             onStartBilling = onStartPremiumPurchase,
             onDismiss = { showPremiumDialog = false },
             onSaveToken = {
@@ -462,6 +436,58 @@ fun MainScreen(
         )
     }
 }
+
+/** Panel pengaturan beserta state akunnya, dipisah supaya tidak ikut tersusun ulang bersama layar utama. */
+@Composable
+private fun SettingsPanel(viewModel: MainViewModel, open: Boolean, onClose: () -> Unit) {
+    val account by viewModel.account.collectAsState()
+    val isSigningIn by viewModel.isSigningIn.collectAsState()
+    val authError by viewModel.authError.collectAsState()
+    val activity = LocalContext.current as? Activity
+    val scope = rememberCoroutineScope()
+    val appTheme by viewModel.appTheme.collectAsState()
+    // Konfigurasi dibaca ulang tiap panel dibuka atau ditutup, bukan tiap layar utama tersusun ulang
+    val config = remember(open) {
+        listOf(viewModel.getProviderType(), viewModel.getApiKey(), viewModel.getModel(), viewModel.getBaseUrl())
+    }
+    SettingsDialog(
+        open = open,
+        currentTheme = appTheme,
+        onThemeChange = { viewModel.setAppTheme(it) },
+        account = account,
+        googleSignInAvailable = remember { viewModel.isGoogleSignInAvailable() },
+        isSigningIn = isSigningIn,
+        authError = authError,
+        onGoogleSignIn = {
+            viewModel.clearAuthError()
+            if (activity != null) {
+                scope.launch {
+                    try {
+                        viewModel.signInWithGoogle(
+                            requestGoogleIdToken(activity, viewModel.getGoogleClientId())
+                        )
+                    } catch (e: GetCredentialCancellationException) {
+                        // User menutup pemilih akun: bukan error
+                    } catch (e: Exception) {
+                        viewModel.onGoogleSignInFailed("Login Google gagal. Coba lagi.")
+                    }
+                }
+            }
+        },
+        onSignOut = { viewModel.signOut() },
+        currentProvider = config[0],
+        currentKey = config[1],
+        currentModel = config[2],
+        currentBaseUrl = config[3],
+        onDismiss = onClose,
+        onSave = { provider, key, model, baseUrl ->
+            viewModel.saveConfig(provider, key, model, baseUrl)
+            onClose()
+        }
+    )
+}
+
+private const val PanelWarmDelayMs = 900L
 
 internal val HeaderHeight = 64.dp
 
@@ -1533,9 +1559,13 @@ private val PanelCorner = 32.dp
  * Panel yang meluncur dari sisi tombol pembukanya: judul di tengah, aksi di kiri-kanan.
  * Digambar di jendela yang sama dengan layar utama dan digerakkan lewat graphicsLayer, jadi tidak ada
  * jendela kedua yang berebut buffer tiap frame. Menutup selalu lewat animasi keluar dulu.
+ *
+ * Panel tetap terkomposisi saat [open] false (digeser ke luar layar, tanpa sentuhan dan semantik),
+ * jadi membukanya tinggal menggeser layer yang sudah jadi, bukan menyusun isinya di frame pertama.
  */
 @Composable
 private fun BeresinSheet(
+    open: Boolean,
     title: String,
     dismissLabel: String,
     confirmLabel: String,
@@ -1563,14 +1593,26 @@ private fun BeresinSheet(
         }
     }
 
-    LaunchedEffect(Unit) { progress.animateTo(1f, slide) }
-    BackHandler { close(onDismiss) }
+    val scroll = rememberScrollState()
+    LaunchedEffect(open) {
+        if (open) {
+            closing = false
+            progress.animateTo(1f, slide)
+        } else {
+            progress.snapTo(0f)
+            scroll.scrollTo(0)
+        }
+    }
+    BackHandler(enabled = open) { close(onDismiss) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .drawBehind { drawRect(Color.Black, alpha = 0.55f * progress.value) }
-            .pointerInput(Unit) { detectTapGestures { close(onDismiss) } }
+            .drawBehind { if (progress.value > 0f) drawRect(Color.Black, alpha = 0.55f * progress.value) }
+            .then(
+                if (open) Modifier.pointerInput(Unit) { detectTapGestures { close(onDismiss) } }
+                else Modifier.focusProperties { canFocus = false }.clearAndSetSemantics { }
+            )
     ) {
         Surface(
             modifier = Modifier
@@ -1579,12 +1621,16 @@ private fun BeresinSheet(
                 .fillMaxWidth(0.88f)
                 .fillMaxHeight()
                 .onSizeChanged { panelWidth = it.width }
-                .graphicsLayer { translationX = side * (1f - progress.value) * size.width }
+                .graphicsLayer {
+                    translationX = side * (1f - progress.value) * size.width
+                    // Di luar layar: tidak perlu digambar sama sekali
+                    alpha = if (progress.value > 0f) 1f else 0f
+                }
                 // Ketukan di dalam panel tidak boleh tembus ke latar dan menutupnya
                 .pointerInput(Unit) { detectTapGestures { } }
                 .draggable(
                     orientation = Orientation.Horizontal,
-                    enabled = !closing,
+                    enabled = open && !closing,
                     state = rememberDraggableState { delta ->
                         if (panelWidth > 0) {
                             val next = (progress.value - side * delta / panelWidth).coerceIn(0f, 1f)
@@ -1655,8 +1701,8 @@ private fun BeresinSheet(
                         .fillMaxWidth()
                         .weight(1f)
                         // Area gulir yang mengecil saat keyboard muncul, supaya kolom yang diketik ikut naik
-                        .imePadding()
-                        .verticalScroll(rememberScrollState())
+                        .then(if (open) Modifier.imePadding() else Modifier)
+                        .verticalScroll(scroll)
                         .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
                     content = content
                 )
@@ -1778,6 +1824,7 @@ private fun sheetFieldColors() = TextFieldDefaults.colors(
 
 @Composable
 fun SettingsDialog(
+    open: Boolean,
     currentTheme: AppTheme,
     onThemeChange: (AppTheme) -> Unit,
     account: Account?,
@@ -1798,8 +1845,19 @@ fun SettingsDialog(
     var model by remember { mutableStateOf(currentModel) }
     var baseUrl by remember { mutableStateOf(currentBaseUrl) }
     var showKey by remember { mutableStateOf(false) }
+    // Isian yang batal disimpan dibuang begitu panel tertutup
+    LaunchedEffect(open, currentProvider, currentKey, currentModel, currentBaseUrl) {
+        if (!open) {
+            provider = currentProvider
+            key = currentKey
+            model = currentModel
+            baseUrl = currentBaseUrl
+            showKey = false
+        }
+    }
 
     BeresinSheet(
+        open = open,
         title = "Pengaturan AI",
         dismissLabel = "Batal",
         confirmLabel = "Simpan",
@@ -2121,14 +2179,17 @@ private fun providerIcon(provider: String): ImageVector {
 
 @Composable
 fun PremiumDialog(
+    open: Boolean,
     installId: String,
     onStartBilling: () -> Unit,
     onDismiss: () -> Unit,
     onSaveToken: (String) -> Unit
 ) {
     var token by remember { mutableStateOf("") }
+    LaunchedEffect(open) { if (!open) token = "" }
 
     BeresinSheet(
+        open = open,
         title = "Beresin Premium",
         dismissLabel = "Nanti",
         confirmLabel = "Aktifkan",
