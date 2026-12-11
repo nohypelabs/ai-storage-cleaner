@@ -33,11 +33,14 @@ import com.aicleaner.ui.theme.glassElevation
 import kotlin.math.cos
 import kotlin.math.sin
 
+// Seperempat lebih besar dari tombol di kiri-kanannya, tapi masih di dalam tinggi header
+private val HeaderLogoSize = 60.dp
+
 /** Logo di tengah header: lensa kaca berisi kilau Beresin yang terus bergerak pelan. */
 @Composable
 internal fun HeaderLogo(active: Boolean, modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.size(48.dp).glass(CircleShape, blur = true),
+        modifier = modifier.size(HeaderLogoSize).glass(CircleShape, blur = true),
         shape = CircleShape,
         color = MaterialTheme.colorScheme.surface,
         shadowElevation = glassElevation(3.dp)
