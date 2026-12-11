@@ -14,9 +14,8 @@ import com.aicleaner.ai.AgentResult
 import com.aicleaner.ai.splitFollowUps
 import com.aicleaner.ai.AgentStep
 import com.aicleaner.ai.provider.AIProvider
-import com.aicleaner.ai.provider.ClaudeProvider
 import com.aicleaner.ai.provider.Message
-import com.aicleaner.ai.provider.OpenAICompatibleProvider
+import com.aicleaner.ai.provider.ProviderConfig
 import com.aicleaner.ai.provider.QuotaStatus
 import com.aicleaner.ai.provider.ServerProvider
 import com.aicleaner.auth.Account
@@ -36,8 +35,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import com.aicleaner.proactive.NudgeNotifier
+import com.aicleaner.proactive.NudgeStore
+import com.aicleaner.proactive.ReminderInterval
+import com.aicleaner.proactive.ReminderScheduler
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
@@ -88,18 +92,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         private const val TAG = "MainViewModel"
-        private const val PREFS_NAME = "beresin_prefs"
-        private const val KEY_API_KEY = "api_key"
-        private const val KEY_PROVIDER = "api_provider"
-        private const val KEY_MODEL = "api_model"
-        private const val KEY_BASE_URL = "api_base_url"
+        private const val PREFS_NAME = ProviderConfig.PREFS_NAME
+        private const val KEY_API_KEY = ProviderConfig.KEY_API_KEY
+        private const val KEY_PROVIDER = ProviderConfig.KEY_PROVIDER
+        private const val KEY_MODEL = ProviderConfig.KEY_MODEL
+        private const val KEY_BASE_URL = ProviderConfig.KEY_BASE_URL
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_APP_THEME = "app_theme"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
-        private const val KEY_INSTALL_ID = "install_id"
-        private const val KEY_PREMIUM_TOKEN = "premium_token"
+        private const val KEY_INSTALL_ID = ProviderConfig.KEY_INSTALL_ID
+        private const val KEY_PREMIUM_TOKEN = ProviderConfig.KEY_PREMIUM_TOKEN
         private const val KEY_IS_PREMIUM = "is_premium"
-        private const val KEY_SESSION_TOKEN = "session_token"
+        private const val KEY_SESSION_TOKEN = ProviderConfig.KEY_SESSION_TOKEN
         private const val KEY_ACCOUNT_EMAIL = "account_email"
         private const val KEY_ACCOUNT_NAME = "account_name"
 
@@ -111,6 +115,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val MAX_TITLE_CHARS = 60
         private const val MIN_JUNK_TO_SUGGEST = 10L * 1024 * 1024
         private const val STORAGE_ROOT = "/storage/emulated/0"
+        private const val NUDGE_LATER = "Nanti aja"
         private const val SERVER_BASE_URL = BuildConfig.SERVER_BASE_URL
         private const val APP_VERSION = BuildConfig.VERSION_NAME
         private const val GOOGLE_CLIENT_ID = BuildConfig.GOOGLE_CLIENT_ID
@@ -214,6 +219,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val scanProgress: StateFlow<com.aicleaner.index.ScanProgress> = index.progress
     private var storageJob: Job? = null
 
+    // Pengingat Dora: jadwal, dan pesan yang disusun di latar lalu menunggu ditampilkan
+    private val nudges = NudgeStore(prefs)
+    /** Diisi activity: true selama app tampil di layar. */
+    @Volatile
+    var appVisible = false
+
+    private val _openChat = MutableStateFlow(0)
+
+    /** Naik tiap pengingat ditampilkan saat app dibuka, supaya layar pindah ke tab Asisten. */
+    val openChat: StateFlow<Int> = _openChat
+
+    private val _reminderInterval = MutableStateFlow(nudges.interval)
+    val reminderInterval: StateFlow<ReminderInterval> = _reminderInterval
+
     private var setupJob: Job? = null
     private var agentJob: Job? = null
     private var greetingJob: Job? = null
@@ -227,8 +246,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _chatSessions.value = withContext(historyDispatcher) { history.list() }
         }
+        // Pengingat yang selesai disusun saat chat sedang terbuka langsung muncul
+        viewModelScope.launch {
+            // Hanya saat app sedang dilihat; di latar, pengingat menunggu bersama notifikasinya
+            NudgeStore.arrivals.drop(1).collect { if (appVisible) showPendingNudge(openChat = false) }
+        }
         // Bangun index di latar supaya permintaan pertama tidak menunggu scan
         refreshStorage()
+    }
+
+    fun setReminderInterval(interval: ReminderInterval) {
+        nudges.interval = interval
+        _reminderInterval.value = interval
+        runCatching { ReminderScheduler.apply(getApplication(), interval) }
+            .onFailure { Log.w(TAG, "Reminder schedule failed: ${it.message}") }
+    }
+
+    /** True kalau izin notifikasi perlu ditanyakan sekarang; hanya sekali seumur install. */
+    fun shouldAskNotificationPermission(): Boolean {
+        if (nudges.interval == ReminderInterval.OFF || nudges.permissionAsked) return false
+        nudges.permissionAsked = true
+        return true
+    }
+
+    /**
+     * Tampilkan pengingat yang disusun di latar sebagai pesan Dora, lengkap dengan pilihan lanjutannya.
+     * Dipanggil saat app dibuka lagi atau saat pengingat baru tiba.
+     *
+     * @return true kalau ada pengingat yang ditampilkan
+     */
+    fun showPendingNudge(openChat: Boolean = true): Boolean {
+        if (_uiState.value !is UiState.Ready) return false
+        val pending = nudges.pending() ?: return false
+        if (openChat) _openChat.value += 1
+        nudges.clearPending()
+        NudgeNotifier.cancel(getApplication())
+        addAgentMessage(pending.text, AgentMessageKind.NUDGE)
+        storageSuggestionsShown = false
+        _suggestions.value = pending.followUps
+        return true
     }
 
     /** Ambil snapshot index terbaru untuk layar. Murah kalau index masih segar. */
@@ -260,6 +316,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             // Returning user — greet with name
             _uiState.value = UiState.Ready
+            // Ada pengingat yang menunggu: Dora langsung membuka dengan itu, bukan sapaan biasa
+            delay(600)
+            if (showPendingNudge()) return
             addAgentMessageWithDelay(
                 "Halo ${userName}! Gw Dora, siap beresin HP lo hari ini.",
                 AgentMessageKind.GREETING
@@ -339,6 +398,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun onSuggestionTap(suggestion: String) {
         clearSuggestions()
+        // Menunda pengingat cukup dijawab di tempat, tidak perlu memanggil model
+        if (suggestion == NUDGE_LATER) {
+            addUserMessage(suggestion)
+            addAgentMessage("Oke, santai. Nanti gw kabarin lagi kalau makin numpuk.")
+            showStorageSuggestions()
+            return
+        }
         runAgent(suggestion)
     }
 
@@ -492,42 +558,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Create AI provider based on config.
      */
-    private fun createProvider(turnId: String): AIProvider {
-        return when (providerType) {
-            "mimo" -> ServerProvider(
-                serverUrl = baseUrl.ifBlank { SERVER_BASE_URL },
-                provider = "", // server yang memilih model (DEFAULT_PROVIDER)
-                installId = installId,
-                premiumToken = premiumToken,
-                sessionToken = sessionToken,
-                turnId = turnId,
-                appVersion = APP_VERSION,
-                name = "Beresin MiMo"
-            )
-            "openai" -> OpenAICompatibleProvider(
-                baseUrl = "https://api.openai.com/v1",
-                apiKey = apiKey,
-                model = model.ifBlank { "gpt-4o" },
-                name = "OpenAI"
-            )
-            "deepseek" -> OpenAICompatibleProvider(
-                baseUrl = "https://api.deepseek.com/v1",
-                apiKey = apiKey,
-                model = model.ifBlank { "deepseek-chat" },
-                name = "DeepSeek"
-            )
-            "claude" -> ClaudeProvider(
-                apiKey = apiKey,
-                model = model.ifBlank { "claude-sonnet-4-20250514" }
-            )
-            else -> OpenAICompatibleProvider(
-                baseUrl = baseUrl,
-                apiKey = apiKey,
-                model = model,
-                name = providerType
-            )
-        }
-    }
+    private fun createProvider(turnId: String): AIProvider = ProviderConfig(
+        providerType = providerType,
+        apiKey = apiKey,
+        model = model,
+        baseUrl = if (providerType == "mimo") baseUrl.ifBlank { SERVER_BASE_URL } else baseUrl,
+        installId = installId,
+        premiumToken = premiumToken,
+        sessionToken = sessionToken,
+        appVersion = APP_VERSION
+    ).create(turnId)
 
     /**
      * Check environment and setup if needed.
@@ -805,9 +845,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return created
     }
 
-    private fun normalizeServerUrl(url: String): String {
-        return url.trim().removeSuffix("/v1").removeSuffix("/")
-    }
+    private fun normalizeServerUrl(url: String): String = ProviderConfig.normalizeServerUrl(url)
 
     private fun updateQuotaSnapshot(quota: QuotaStatus) {
         _quotaRemaining.value = quota.remaining

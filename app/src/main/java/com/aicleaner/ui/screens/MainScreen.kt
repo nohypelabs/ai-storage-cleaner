@@ -1,9 +1,12 @@
 package com.aicleaner.ui.screens
 
+import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -82,6 +85,10 @@ import com.aicleaner.ui.theme.glassBackdrop
 import com.aicleaner.ui.theme.glassElevation
 import com.aicleaner.ui.theme.glassSource
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.aicleaner.proactive.ReminderInterval
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.geometry.Offset
@@ -174,6 +181,9 @@ fun MainScreen(
     var tab by rememberSaveable {
         mutableStateOf(if (viewModel.getUserName().isBlank()) HomeTab.CHAT else HomeTab.SUMMARY)
     }
+    // Pengingat Dora muncul di chat: buka tab itu supaya langsung kelihatan
+    val openChat by viewModel.openChat.collectAsState()
+    LaunchedEffect(openChat) { if (openChat > 0) tab = HomeTab.CHAT }
     var filesDir by rememberSaveable { mutableStateOf<String?>(null) }
     var filesCategory by rememberSaveable { mutableStateOf<FileCategory?>(null) }
     var tabBarShown by remember { mutableStateOf(true) }
@@ -438,6 +448,10 @@ private fun SettingsPanel(viewModel: MainViewModel, open: Boolean, onClose: () -
     val activity = LocalContext.current as? Activity
     val scope = rememberCoroutineScope()
     val appTheme by viewModel.appTheme.collectAsState()
+    val reminderInterval by viewModel.reminderInterval.collectAsState()
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     // Konfigurasi dibaca ulang tiap panel dibuka atau ditutup, bukan tiap layar utama tersusun ulang
     val config = remember(open) {
         listOf(viewModel.getProviderType(), viewModel.getApiKey(), viewModel.getModel(), viewModel.getBaseUrl())
@@ -446,6 +460,16 @@ private fun SettingsPanel(viewModel: MainViewModel, open: Boolean, onClose: () -
         open = open,
         currentTheme = appTheme,
         onThemeChange = { viewModel.setAppTheme(it) },
+        currentReminder = reminderInterval,
+        onReminderChange = { interval ->
+            viewModel.setReminderInterval(interval)
+            val needsPermission = interval != ReminderInterval.OFF &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                activity != null &&
+                ContextCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            if (needsPermission) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        },
         account = account,
         googleSignInAvailable = remember { viewModel.isGoogleSignInAvailable() },
         isSigningIn = isSigningIn,
@@ -1965,6 +1989,8 @@ fun SettingsDialog(
     open: Boolean,
     currentTheme: AppTheme,
     onThemeChange: (AppTheme) -> Unit,
+    currentReminder: ReminderInterval,
+    onReminderChange: (ReminderInterval) -> Unit,
     account: Account?,
     googleSignInAvailable: Boolean,
     isSigningIn: Boolean,
@@ -2060,6 +2086,59 @@ fun SettingsDialog(
                 }
             }
         }
+
+        SectionLabel("Pengingat Dora")
+
+        GroupCard {
+            ReminderInterval.entries.forEachIndexed { index, interval ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onReminderChange(interval) }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (interval == ReminderInterval.OFF) Icons.Outlined.NotificationsOff
+                        else Icons.Outlined.NotificationsNone,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        interval.label,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    AnimatedVisibility(
+                        visible = currentReminder == interval,
+                        enter = fadeIn(softSpring()) + scaleIn(snappySpring(), initialScale = 0.4f),
+                        exit = fadeOut(softSpring()) + scaleOut(softSpring(), targetScale = 0.4f)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = "Dipilih",
+                            tint = Clay,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                if (index < ReminderInterval.entries.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 52.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
+            }
+        }
+        Text(
+            "Dora ngecek penyimpanan sesuai jadwal dan nyapa duluan kalau ada duplikat, file gede, " +
+                "atau sampah numpuk. Tiap sapaan pakai 1 jatah chat.",
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         SectionLabel("Provider")
 

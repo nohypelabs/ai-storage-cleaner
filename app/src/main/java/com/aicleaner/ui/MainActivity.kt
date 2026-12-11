@@ -18,7 +18,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.aicleaner.BuildConfig
+import com.aicleaner.proactive.ReminderScheduler
 import com.aicleaner.billing.BillingManager
 import com.aicleaner.ui.glass.LiquidGlassShowcaseScreen
 import com.aicleaner.ui.screens.MainScreen
@@ -44,6 +47,13 @@ class MainActivity : ComponentActivity() {
         hasStoragePermission = Environment.isExternalStorageManager()
     }
 
+    // Izin notifikasi untuk pengingat Dora (Android 13+). Ditolak pun pengingat tetap muncul di chat.
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+
+    private val mainViewModel: MainViewModel by lazy { ViewModelProvider(this)[MainViewModel::class.java] }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         preferHighestRefreshRate()
@@ -58,6 +68,13 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+
+        // Uji pengingat tanpa menunggu jadwal: adb shell am start -n com.aicleaner/.ui.MainActivity --ez proactive_check true
+        if (BuildConfig.BUILD_TYPE != "release" && intent?.getBooleanExtra("proactive_check", false) == true) {
+            // --ei proactive_delay <detik>: beri waktu untuk menutup app dulu, supaya jalur latar ikut teruji
+            ReminderScheduler.runNow(applicationContext, intent.getIntExtra("proactive_delay", 0).toLong())
+        }
+        askNotificationPermissionOnce()
 
         setContent {
             val viewModel: MainViewModel = viewModel()
@@ -111,6 +128,22 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Pengingat yang disusun selagi app di latar muncul begitu chat dibuka lagi
+        mainViewModel.appVisible = true
+        mainViewModel.showPendingNudge()
+    }
+
+    private fun askNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted && mainViewModel.shouldAskNotificationPermission()) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     // Minta mode layar dengan refresh rate tertinggi (90/120 Hz kalau HP-nya punya) di resolusi yang sama.
     private fun preferHighestRefreshRate() {
         runCatching {
@@ -156,5 +189,10 @@ class MainActivity : ComponentActivity() {
                 )
             )
         }
+    }
+
+    override fun onPause() {
+        mainViewModel.appVisible = false
+        super.onPause()
     }
 }
