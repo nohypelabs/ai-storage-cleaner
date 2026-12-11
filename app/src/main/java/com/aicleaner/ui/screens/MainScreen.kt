@@ -1678,6 +1678,8 @@ private fun BeresinSheet(
     }
     BackHandler(enabled = open) { close(onDismiss) }
 
+    val panelShape = if (fromEnd) RoundedCornerShape(topStart = PanelCorner, bottomStart = PanelCorner)
+        else RoundedCornerShape(topEnd = PanelCorner, bottomEnd = PanelCorner)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1716,13 +1718,15 @@ private fun BeresinSheet(
                         else progress.animateTo(1f, slide)
                     }
                 ),
-            shape = if (fromEnd) RoundedCornerShape(topStart = PanelCorner, bottomStart = PanelCorner)
-                else RoundedCornerShape(topEnd = PanelCorner, bottomEnd = PanelCorner),
+            shape = panelShape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             contentColor = MaterialTheme.colorScheme.onBackground
         ) {
             Column(
                 modifier = Modifier
+                    // Di tema kaca panel memakai latar ambient yang sama dengan layar utama, bertepi kaca
+                    .glassBackdrop()
+                    .glass(panelShape)
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(top = 8.dp)
@@ -1732,14 +1736,33 @@ private fun BeresinSheet(
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp)
                 ) {
-                    TextButton(
-                        onClick = { close(onDismiss) },
-                        modifier = Modifier.align(Alignment.CenterStart),
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    ) {
-                        Text(dismissLabel)
+                    if (LocalGlass.current) {
+                        Surface(
+                            onClick = { close(onDismiss) },
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 4.dp)
+                                .glass(PillShape),
+                            shape = PillShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                dismissLabel,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = { close(onDismiss) },
+                            modifier = Modifier.align(Alignment.CenterStart),
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Text(dismissLabel)
+                        }
                     }
                     Text(
                         title,
@@ -1880,6 +1903,48 @@ private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
         color = MaterialTheme.colorScheme.surface
     ) {
         Column(content = content)
+    }
+}
+
+private val SheetFieldShape = RoundedCornerShape(20.dp)
+
+/** Tombol aksi utama di dalam panel: kapsul kaca di tema Dark Glass, tombol isi di tema lain. */
+@Composable
+private fun SheetActionButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+    if (!LocalGlass.current) {
+        Button(
+            onClick = onClick,
+            modifier = Modifier.fillMaxWidth().height(54.dp),
+            shape = PillShape
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label)
+        }
+        return
+    }
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .pressScale(interactionSource)
+            .glass(PillShape)
+            .border(1.2.dp, PremiumRim, PillShape),
+        shape = PillShape,
+        color = MaterialTheme.colorScheme.surface,
+        interactionSource = interactionSource
+    ) {
+        Row(
+            modifier = Modifier.premiumTint(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        }
     }
 }
 
@@ -2068,9 +2133,9 @@ fun SettingsDialog(
                         else -> "model-name"
                     })
                 },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().glass(SheetFieldShape),
                 singleLine = true,
-                shape = RoundedCornerShape(20.dp),
+                shape = SheetFieldShape,
                 colors = sheetFieldColors()
             )
 
@@ -2083,9 +2148,9 @@ fun SettingsDialog(
                         Text(if (provider == "mimo") "http://your-beresin-server:3000"
                              else "https://api.example.com/v1")
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().glass(SheetFieldShape),
                     singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = SheetFieldShape,
                     colors = sheetFieldColors()
                 )
             }
@@ -2095,9 +2160,9 @@ fun SettingsDialog(
                     value = key,
                     onValueChange = { key = it },
                     label = { Text("API Key") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().glass(SheetFieldShape),
                     singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
+                    shape = SheetFieldShape,
                     colors = sheetFieldColors(),
                     visualTransformation = if (showKey) VisualTransformation.None
                         else PasswordVisualTransformation(),
@@ -2286,17 +2351,7 @@ fun PremiumDialog(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        Button(
-            onClick = onStartBilling,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp),
-            shape = PillShape
-        ) {
-            Icon(Icons.Outlined.ShoppingCart, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text("Beli via Google Play")
-        }
+        SheetActionButton("Beli via Google Play", Icons.Outlined.ShoppingCart, onClick = onStartBilling)
 
         SectionLabel("Sudah punya token?")
 
@@ -2305,9 +2360,9 @@ fun PremiumDialog(
             onValueChange = { token = it },
             label = { Text("Premium token") },
             placeholder = { Text("purchase-token / dev token") },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().glass(SheetFieldShape),
             minLines = 2,
-            shape = RoundedCornerShape(20.dp),
+            shape = SheetFieldShape,
             colors = sheetFieldColors()
         )
         Text(
