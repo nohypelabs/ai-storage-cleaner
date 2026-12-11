@@ -30,10 +30,21 @@ import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.graphicsLayer
@@ -56,6 +67,23 @@ import com.aicleaner.history.ChatSessionSummary
 import com.aicleaner.ui.theme.*
 import com.aicleaner.viewmodel.ChatMessage
 import com.aicleaner.viewmodel.MainViewModel
+import com.aicleaner.ui.theme.AppTheme
+import com.aicleaner.ui.glass.LiquidGlassAmbient
+import com.aicleaner.ui.theme.LocalGlass
+import com.aicleaner.ui.theme.glass
+import com.aicleaner.ui.theme.glassBackdrop
+import com.aicleaner.ui.theme.glassElevation
+import com.aicleaner.ui.theme.glassSource
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import com.aicleaner.scanner.FileCategory
+import androidx.compose.ui.platform.LocalDensity
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -63,20 +91,20 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
-private val CardShape = RoundedCornerShape(28.dp)
-private val GroupShape = RoundedCornerShape(24.dp)
-private val PillShape = RoundedCornerShape(999.dp)
+internal val CardShape = RoundedCornerShape(28.dp)
+internal val GroupShape = RoundedCornerShape(24.dp)
+internal val PillShape = RoundedCornerShape(999.dp)
 
 // ==================== MOTION ====================
 // Semua gerak pakai spring dan digambar lewat graphicsLayer (tanpa recomposition/relayout per frame),
 // jadi mengikuti refresh rate layar: 60, 90, atau 120 Hz.
 
-private fun <T> softSpring() = spring<T>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+internal fun <T> softSpring() = spring<T>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
 private fun <T> snappySpring() = spring<T>(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium)
 
 /** Mengecil sedikit saat ditekan, memantul balik saat dilepas. */
 @Composable
-private fun Modifier.pressScale(interactionSource: InteractionSource): Modifier {
+internal fun Modifier.pressScale(interactionSource: InteractionSource): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scale = animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
@@ -106,7 +134,7 @@ private fun Modifier.enterOnce(animate: Boolean): Modifier {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
@@ -124,10 +152,68 @@ fun MainScreen(
     val isAgentRunning = uiState is MainViewModel.UiState.AgentRunning
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showPremiumDialog by remember { mutableStateOf(false) }
-    var showHistorySheet by remember { mutableStateOf(false) }
+    val storage by viewModel.storage.collectAsState()
+    val scanProgress by viewModel.scanProgress.collectAsState()
+    val chatSessions by viewModel.chatSessions.collectAsState()
+    val currentSessionId by viewModel.currentSessionId.collectAsState()
 
+    // Tab hanya ada setelah izin file diberi; sebelum itu layarnya cuma permintaan izin
+    val showTabs = hasStoragePermission && uiState !is MainViewModel.UiState.Loading
+    // User baru mulai di chat karena Dora kenalan dulu di sana
+    var tab by rememberSaveable {
+        mutableStateOf(if (viewModel.getUserName().isBlank()) HomeTab.CHAT else HomeTab.SUMMARY)
+    }
+    var filesDir by rememberSaveable { mutableStateOf<String?>(null) }
+    var filesCategory by rememberSaveable { mutableStateOf<FileCategory?>(null) }
+    var tabBarShown by remember { mutableStateOf(true) }
+    var tabBarHeight by remember { mutableStateOf(0.dp) }
+    val tabStates = rememberSaveableStateHolder()
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.isImeVisible
+
+    LaunchedEffect(uiState) {
+        if (uiState is MainViewModel.UiState.Onboarding) tab = HomeTab.CHAT
+    }
+    // Index dibaca ulang tiap tab penyimpanan dibuka dan setelah asisten selesai mengubah file
+    LaunchedEffect(tab, hasStoragePermission, isAgentRunning, pendingActions.size) {
+        if (hasStoragePermission && !isAgentRunning && tab != HomeTab.CHAT) viewModel.refreshStorage()
+    }
+
+    // Scroll turun mengecilkan header dan tab bar, scroll naik membesarkannya lagi
+    // Jarak dikumpulkan per arah, supaya scroll pelan pun tetap terhitung
+    val travelled = remember { floatArrayOf(0f) }
+    LaunchedEffect(tab) {
+        tabBarShown = true
+        travelled[0] = 0f
+    }
+    val scrollWatcher = remember {
+        object : NestedScrollConnection {
+
+            // Hanya jarak yang benar-benar digulir yang dihitung: halaman yang isinya muat di layar
+            // tidak ikut mengecilkan header dan tab bar
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (consumed.y == 0f) return Offset.Zero
+                if (consumed.y * travelled[0] < 0f) travelled[0] = 0f
+                travelled[0] += consumed.y
+                if (travelled[0] < -48f) tabBarShown = false else if (travelled[0] > 48f) tabBarShown = true
+                return Offset.Zero
+            }
+        }
+    }
+
+    BackHandler(enabled = showTabs && tab == HomeTab.FILES && (filesDir != null || filesCategory != null)) {
+        if (filesCategory != null) {
+            filesCategory = null
+        } else {
+            val root = storage?.root
+            filesDir = filesDir?.substringBeforeLast('/')?.takeIf { it != root && it.isNotEmpty() }
+        }
+    }
+
+    val sheetOpen = showSettingsDialog || showPremiumDialog
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
+        modifier = Modifier.glassBackdrop(),
+        containerColor = if (LocalGlass.current) Color.Transparent else MaterialTheme.colorScheme.background
     ) { padding ->
         // Header mengambang di atas konten: chat menggulir lewat di bawahnya sampai ke balik status bar.
         val statusBarHeight = padding.calculateTopPadding()
@@ -143,10 +229,76 @@ fun MainScreen(
                     else -> {
                         when (uiState) {
                             is MainViewModel.UiState.Loading -> {
-                                LoadingState()
+                                StorageSkeleton(
+                                    PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = statusBarHeight + 16.dp,
+                                        bottom = 16.dp
+                                    ),
+                                    scanProgress
+                                )
                             }
-                            else -> {
+                            // Halaman bergeser ke samping searah letak tab tujuannya di tab bar
+                            else -> AnimatedContent(
+                                targetState = tab,
+                                transitionSpec = {
+                                    val direction = if (targetState.navPosition > initialState.navPosition) 1 else -1
+                                    (slideInHorizontally(softSpring()) { it * direction } + fadeIn(softSpring()))
+                                        .togetherWith(slideOutHorizontally(softSpring()) { -it * direction } + fadeOut(softSpring()))
+                                },
+                                label = "tabPage"
+                            ) { page ->
+                              tabStates.SaveableStateProvider(page.name) {
+                              val listPadding = PaddingValues(
+                                  start = 16.dp,
+                                  end = 16.dp,
+                                  top = statusBarHeight + HeaderHeight + 8.dp,
+                                  bottom = 112.dp
+                              )
+                              Box(modifier = Modifier.fillMaxSize().nestedScroll(scrollWatcher)) {
+                              when (page) {
+                                HomeTab.SUMMARY -> SummaryTab(
+                                    snapshot = storage,
+                                    canAskAssistant = !isAgentRunning && uiState !is MainViewModel.UiState.Onboarding,
+                                    onCleanJunk = {
+                                        tab = HomeTab.CHAT
+                                        viewModel.cleanJunk()
+                                    },
+                                    onOpenCategory = {
+                                        filesCategory = it
+                                        tab = HomeTab.FILES
+                                    },
+                                    onOpenFolder = {
+                                        filesCategory = null
+                                        filesDir = it
+                                        tab = HomeTab.FILES
+                                    },
+                                    contentPadding = listPadding,
+                                    scan = scanProgress
+                                )
+                                HomeTab.FILES -> FilesTab(
+                                    snapshot = storage,
+                                    dir = filesDir,
+                                    category = filesCategory,
+                                    onOpenFolder = { filesDir = it },
+                                    onClearCategory = { filesCategory = null },
+                                    contentPadding = listPadding,
+                                    scan = scanProgress
+                                )
+                                HomeTab.HISTORY -> HistoryTab(
+                                    sessions = chatSessions,
+                                    currentSessionId = currentSessionId,
+                                    onOpen = {
+                                        viewModel.openChatSession(it)
+                                        tab = HomeTab.CHAT
+                                    },
+                                    onDelete = { viewModel.deleteChatSession(it) },
+                                    contentPadding = listPadding
+                                )
+                                HomeTab.CHAT ->
                                 ChatScreen(
+                                    onNewChat = { viewModel.clearChat() },
                                     messages = chatMessages,
                                     suggestions = suggestions,
                                     pendingActions = pendingActions,
@@ -163,28 +315,95 @@ fun MainScreen(
                                     onUpgrade = { showPremiumDialog = true },
                                     isAgentRunning = isAgentRunning,
                                     onCancel = { viewModel.cancelAgent() },
-                                    topInset = statusBarHeight + HeaderHeight
+                                    topInset = statusBarHeight + HeaderHeight,
+                                    // Tab bar duduk di bawah kolom input, dan minggir saat keyboard muncul
+                                    bottomInset = if (imeVisible) 0.dp else tabBarHeight + 16.dp
                                 )
+                              }
+                              }
+                              }
                             }
                         }
                     }
                 }
             }
 
-            BeresinHeader(
-                isPremium = isPremium,
-                quotaRemaining = quotaRemaining,
-                quotaTotal = quotaTotal,
-                isAgentRunning = isAgentRunning,
-                hasMessages = chatMessages.isNotEmpty(),
-                onPremiumClick = { showPremiumDialog = true },
-                onClearChat = { viewModel.clearChat() },
-                onSettingsClick = { showSettingsDialog = true },
-                onHistoryClick = { showHistorySheet = true },
-                statusBarHeight = statusBarHeight,
-                modifier = Modifier.align(Alignment.TopCenter)
+            val filesTitle = storage?.let { snapshot ->
+                filesCategory?.label ?: folderLabel(snapshot, filesDir ?: snapshot.root)
+            }
+            // Jam dan ikon status tetap terbaca saat header disembunyikan
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(statusBarHeight + 10.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to MaterialTheme.colorScheme.background,
+                            0.7f to MaterialTheme.colorScheme.background.copy(alpha = 0.9f),
+                            1f to Color.Transparent
+                        )
+                    )
             )
+
+            // Header ikut mengecil dan membesar bareng tab bar
+            Box(modifier = Modifier.align(Alignment.TopCenter)) {
+                if (showTabs && tab != HomeTab.CHAT) {
+                    PageHeader(
+                        title = when (tab) {
+                            HomeTab.SUMMARY -> "Penyimpanan"
+                            HomeTab.FILES -> "File"
+                            else -> "Riwayat"
+                        },
+                        subtitle = when (tab) {
+                            HomeTab.SUMMARY -> storage?.takeIf { it.totalSpace > 0 }?.let {
+                                "Terpakai ${formatSize(it.totalSpace - it.freeSpace)} dari ${formatSize(it.totalSpace)}"
+                            } ?: "Beresin"
+                            HomeTab.FILES -> filesTitle ?: "Beresin"
+                            else -> if (chatSessions.isEmpty()) "Belum ada chat" else "${chatSessions.size} chat tersimpan"
+                        },
+                        onSettingsClick = { showSettingsDialog = true },
+                        statusBarHeight = statusBarHeight,
+                        compact = !tabBarShown,
+                    )
+                } else
+                BeresinHeader(
+                    isPremium = isPremium,
+                    quotaRemaining = quotaRemaining,
+                    quotaTotal = quotaTotal,
+                    isAgentRunning = isAgentRunning,
+                    onPremiumClick = { showPremiumDialog = true },
+                    onSettingsClick = { showSettingsDialog = true },
+                    statusBarHeight = statusBarHeight,
+                    compact = !tabBarShown,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showTabs && !imeVisible,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = barEnter(),
+                exit = barExit()
+            ) {
+                HomeTabBar(
+                    selected = tab,
+                    onSelect = { tab = it },
+                    // Scroll turun melipat bar jadi deretan ikon
+                    expanded = tabBarShown,
+                    modifier = Modifier
+                        .padding(bottom = 10.dp)
+                        .onSizeChanged {
+                            // Tinggi saat melipat tidak dipakai, supaya kolom input chat tidak ikut naik turun
+                            if (tabBarShown) tabBarHeight = with(density) { it.height.toDp() }
+                        }
+                )
+            }
         }
+    }
+
+    DisposableEffect(sheetOpen) {
+        LiquidGlassAmbient.paused = sheetOpen
+        onDispose { LiquidGlassAmbient.paused = false }
     }
 
     // Settings Dialog
@@ -194,7 +413,10 @@ fun MainScreen(
         val authError by viewModel.authError.collectAsState()
         val activity = LocalContext.current as? Activity
         val scope = rememberCoroutineScope()
+        val appTheme by viewModel.appTheme.collectAsState()
         SettingsDialog(
+            currentTheme = appTheme,
+            onThemeChange = { viewModel.setAppTheme(it) },
             account = account,
             googleSignInAvailable = viewModel.isGoogleSignInAvailable(),
             isSigningIn = isSigningIn,
@@ -228,21 +450,6 @@ fun MainScreen(
         )
     }
 
-    if (showHistorySheet) {
-        val chatSessions by viewModel.chatSessions.collectAsState()
-        val currentSessionId by viewModel.currentSessionId.collectAsState()
-        HistorySheet(
-            sessions = chatSessions,
-            currentSessionId = currentSessionId,
-            onOpen = {
-                viewModel.openChatSession(it)
-                showHistorySheet = false
-            },
-            onDelete = { viewModel.deleteChatSession(it) },
-            onDismiss = { showHistorySheet = false }
-        )
-    }
-
     if (showPremiumDialog) {
         PremiumDialog(
             installId = viewModel.getInstallId(),
@@ -256,7 +463,43 @@ fun MainScreen(
     }
 }
 
-private val HeaderHeight = 64.dp
+internal val HeaderHeight = 64.dp
+
+private const val HeaderCompactScale = 0.78f
+
+/** Header mengecil ke arah atas saat daftar digulir turun, dan kembali penuh saat digulir naik. */
+@Composable
+internal fun Modifier.headerCompact(compact: Boolean): Modifier {
+    val shrink by animateFloatAsState(if (compact) 1f else 0f, softSpring(), label = "headerCompact")
+    return graphicsLayer {
+        val scale = 1f - (1f - HeaderCompactScale) * shrink
+        scaleX = scale
+        scaleY = scale
+        transformOrigin = TransformOrigin(0.5f, 0.2f)
+    }
+}
+
+private fun barEnter() = fadeIn(tween(180)) + scaleIn(softSpring(), initialScale = 0.7f)
+
+// Menyusut pelan dulu, baru memudar di ujung gerakan
+private fun barExit() = scaleOut(tween(360, easing = FastOutSlowInEasing), targetScale = 0.7f) +
+    fadeOut(tween(200, delayMillis = 160))
+
+/** Kabut tipis supaya konten yang lewat di bawah header memudar, bukan terpotong. */
+@Composable
+internal fun Modifier.headerFog(): Modifier {
+    val background = MaterialTheme.colorScheme.background
+    // Di tema kaca kabutnya lebih tipis: konten yang lewat diburamkan oleh kapsulnya sendiri
+    val glass = LocalGlass.current
+    return background(
+        Brush.verticalGradient(
+            0f to background,
+            (if (glass) 0.30f else 0.45f) to background.copy(alpha = if (glass) 0.92f else 0.82f),
+            (if (glass) 0.70f else 1f) to background.copy(alpha = 0f),
+            1f to background.copy(alpha = 0f)
+        )
+    )
+}
 
 @Composable
 fun BeresinHeader(
@@ -264,26 +507,16 @@ fun BeresinHeader(
     quotaRemaining: Int,
     quotaTotal: Int,
     isAgentRunning: Boolean,
-    hasMessages: Boolean,
     onPremiumClick: () -> Unit,
-    onClearChat: () -> Unit,
     onSettingsClick: () -> Unit,
-    onHistoryClick: () -> Unit,
     modifier: Modifier = Modifier,
-    statusBarHeight: Dp = 0.dp
+    statusBarHeight: Dp = 0.dp,
+    compact: Boolean = false
 ) {
-    val background = MaterialTheme.colorScheme.background
     Box(
         modifier = modifier
             .fillMaxWidth()
-            // Kabut tipis supaya teks chat yang lewat di bawah tombol memudar, bukan terpotong
-            .background(
-                Brush.verticalGradient(
-                    0f to background,
-                    0.45f to background.copy(alpha = 0.82f),
-                    1f to background.copy(alpha = 0f)
-                )
-            )
+            .headerFog()
             .padding(top = statusBarHeight)
             .height(HeaderHeight + 14.dp)
             .padding(horizontal = 16.dp)
@@ -292,39 +525,34 @@ fun BeresinHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeaderHeight)
+                .headerCompact(compact)
         ) {
             // Pengaturan dan riwayat dalam satu kapsul, seimbang dengan kapsul kanan
             Surface(
-                modifier = Modifier.align(Alignment.CenterStart),
+                modifier = Modifier.align(Alignment.CenterStart).glass(PillShape, blur = true),
                 shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 3.dp
+                shadowElevation = glassElevation(3.dp)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeaderIconButton(
-                        icon = Icons.Outlined.Tune,
-                        contentDescription = "Settings",
+                        icon = SideMenuIcon,
+                        contentDescription = "Menu",
                         floating = false,
                         onClick = onSettingsClick
-                    )
-                    HeaderIconButton(
-                        icon = Icons.Outlined.History,
-                        contentDescription = "History",
-                        floating = false,
-                        onClick = onHistoryClick
                     )
                 }
             }
 
             // Judul mengambang
             Surface(
-                modifier = Modifier.align(Alignment.Center),
+                modifier = Modifier.align(Alignment.Center).glass(PillShape, blur = true),
                 shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 3.dp
+                shadowElevation = glassElevation(3.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -353,38 +581,38 @@ fun BeresinHeader(
                 }
             }
 
-            // Dua tombol kanan dalam satu kapsul mengambang
+            // Belum premium: kapsul berlabel supaya jelas bisa di-upgrade. Sudah premium: tinggal lencana.
+            val premiumSource = remember { MutableInteractionSource() }
             Surface(
-                modifier = Modifier.align(Alignment.CenterEnd),
+                onClick = onPremiumClick,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .pressScale(premiumSource)
+                    .height(48.dp)
+                    .glass(PillShape, blur = true),
                 shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 3.dp
+                shadowElevation = glassElevation(3.dp),
+                interactionSource = premiumSource
             ) {
                 Row(
-                    modifier = Modifier
-                        .animateContentSize(softSpring())
-                        .padding(horizontal = 2.dp),
+                    modifier = Modifier.padding(horizontal = if (isPremium) 13.dp else 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AnimatedVisibility(
-                        visible = hasMessages,
-                        enter = fadeIn(softSpring()) + scaleIn(snappySpring(), initialScale = 0.6f),
-                        exit = fadeOut(softSpring()) + scaleOut(softSpring(), targetScale = 0.6f)
-                    ) {
-                        HeaderIconButton(
-                            icon = Icons.Outlined.Refresh,
-                            contentDescription = "New chat",
-                            floating = false,
-                            onClick = onClearChat
+                    Icon(
+                        if (isPremium) Icons.Outlined.WorkspacePremium else Icons.Outlined.AutoAwesome,
+                        contentDescription = if (isPremium) "Premium" else "Upgrade ke Premium",
+                        modifier = Modifier.size(if (isPremium) 22.dp else 18.dp)
+                    )
+                    if (!isPremium) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            "Pro",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp
                         )
                     }
-                    HeaderIconButton(
-                        icon = Icons.Outlined.WorkspacePremium,
-                        selected = isPremium,
-                        contentDescription = "Premium",
-                        floating = false,
-                        onClick = onPremiumClick
-                    )
                 }
             }
         }
@@ -392,7 +620,7 @@ fun BeresinHeader(
 }
 
 @Composable
-private fun HeaderIconButton(
+internal fun HeaderIconButton(
     icon: ImageVector,
     contentDescription: String,
     modifier: Modifier = Modifier,
@@ -405,10 +633,11 @@ private fun HeaderIconButton(
         onClick = onClick,
         modifier = modifier
             .pressScale(interactionSource)
-            .size(48.dp),
+            .size(48.dp)
+            .then(if (floating) Modifier.glass(CircleShape) else Modifier),
         shape = CircleShape,
         color = if (floating) MaterialTheme.colorScheme.surface else Color.Transparent,
-        shadowElevation = if (floating) 3.dp else 0.dp,
+        shadowElevation = glassElevation(if (floating) 3.dp else 0.dp),
         interactionSource = interactionSource
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -420,6 +649,21 @@ private fun HeaderIconButton(
             )
         }
     }
+}
+
+/** Tiga garis dengan garis bawah lebih pendek: pembuka panel samping. */
+internal val SideMenuIcon: ImageVector by lazy {
+    ImageVector.Builder("SideMenu", 24.dp, 24.dp, 24f, 24f).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round
+        ) {
+            moveTo(2.5f, 4.5f); horizontalLineTo(21.5f)
+            moveTo(2.5f, 12f); horizontalLineTo(21.5f)
+            moveTo(2.5f, 19.5f); horizontalLineTo(12f)
+        }
+    }.build()
 }
 
 @Composable
@@ -440,28 +684,6 @@ private fun StatusPill(text: String, color: Color) {
     }
 }
 
-@Composable
-private fun LoadingState() {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(32.dp),
-                strokeWidth = 2.5.dp,
-                color = Clay
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Text(
-                "Booting Dora",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
 // ==================== PERMISSION SCREEN ====================
 
 @Composable
@@ -474,10 +696,10 @@ fun PermissionScreen(onRequestPermission: () -> Unit) {
         verticalArrangement = Arrangement.Center
     ) {
         Surface(
-            modifier = Modifier.size(88.dp),
+            modifier = Modifier.size(88.dp).glass(CircleShape),
             shape = CircleShape,
             color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 3.dp
+            shadowElevation = glassElevation(3.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -535,11 +757,13 @@ fun ChatScreen(
     onConfirmAction: (String) -> Unit,
     onCancelAction: (String) -> Unit,
     onUpgrade: () -> Unit,
+    onNewChat: () -> Unit = {},
     isAgentRunning: Boolean = false,
     onCancel: (() -> Unit)? = null,
-    topInset: Dp = 0.dp
+    topInset: Dp = 0.dp,
+    bottomInset: Dp = 0.dp
 ) {
-    var inputText by remember { mutableStateOf("") }
+    var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
     val context = LocalContext.current
 
@@ -555,7 +779,13 @@ fun ChatScreen(
         }
     }
 
-    Column(
+    // Di tema kaca chat menggulir lewat di bawah panel input supaya kacanya punya sesuatu untuk diburamkan;
+    // di tema lain daftar berhenti tepat di atas panel.
+    val glass = LocalGlass.current
+    val density = LocalDensity.current
+    var bottomPanelHeight by remember { mutableStateOf(0.dp) }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
@@ -563,9 +793,18 @@ fun ChatScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 8.dp, bottom = 12.dp),
+                .fillMaxSize()
+                .then(
+                    // Latar ikut jadi sumber supaya berkas cahayanya terlihat dari balik kaca
+                    if (glass) Modifier.glassSource().glassBackdrop()
+                    else Modifier.padding(bottom = bottomPanelHeight)
+                ),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = topInset + 8.dp,
+                bottom = 12.dp + if (glass) bottomPanelHeight else 0.dp
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (messages.isEmpty()) {
@@ -602,6 +841,15 @@ fun ChatScreen(
                 }
             }
 
+            // Pilihan lanjutan menempel di ujung percakapan, bukan di panel input
+            if (suggestions.isNotEmpty() && !isAgentRunning && !isOnboarding) {
+                item(key = "followups") {
+                    Box(modifier = Modifier.animateItem().enterOnce(animate = true)) {
+                        FollowUpOptions(suggestions = suggestions, onTap = onSuggestionTap)
+                    }
+                }
+            }
+
             // Agent running indicator
             if (isAgentRunning) {
                 item(key = "typing") {
@@ -614,10 +862,24 @@ fun ChatScreen(
 
         Column(
             modifier = Modifier
+                .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .onSizeChanged { bottomPanelHeight = with(density) { it.height.toDp() } }
+                .then(
+                    // Kabut bawah: chat yang lewat di sela chip dan input memudar, bukan bertabrakan
+                    if (glass) Modifier.background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.2f to MaterialTheme.colorScheme.background.copy(alpha = 0.86f),
+                            // Dari kolom input ke bawah rapat penuh: teks kuota dan tab bar harus terbaca
+                            0.5f to MaterialTheme.colorScheme.background,
+                            1f to MaterialTheme.colorScheme.background
+                        )
+                    ) else Modifier
+                )
                 .imePadding()
                 .animateContentSize(softSpring())
-                .padding(top = 4.dp, bottom = 6.dp),
+                .padding(top = 4.dp, bottom = 6.dp + bottomInset),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             PendingActionPanel(
@@ -632,17 +894,6 @@ fun ChatScreen(
                 exit = fadeOut(softSpring()) + shrinkVertically(softSpring())
             ) {
                 RunningControl(onCancel = { onCancel?.invoke() })
-            }
-
-            AnimatedVisibility(
-                visible = suggestions.isNotEmpty() && !isAgentRunning,
-                enter = fadeIn(softSpring()) + slideInVertically(softSpring()) { it / 2 },
-                exit = fadeOut(softSpring())
-            ) {
-                SuggestionChips(
-                    suggestions = suggestions,
-                    onTap = onSuggestionTap
-                )
             }
 
             if (isOnboarding) {
@@ -666,16 +917,21 @@ fun ChatScreen(
                             inputText = ""
                         }
                     },
-                    isEnabled = !isAgentRunning && hasApiKey
+                    isEnabled = !isAgentRunning && hasApiKey,
+                    onNewChat = onNewChat,
+                    canStartNewChat = messages.isNotEmpty()
                 )
             }
 
-            QuotaBar(
-                remaining = quotaRemaining,
-                total = quotaTotal,
-                isPremium = isPremium,
-                onUpgrade = onUpgrade
-            )
+            // Premium tidak punya kuota, jadi tidak ada yang perlu ditampilkan
+            if (!isPremium) {
+                QuotaBar(
+                    remaining = quotaRemaining,
+                    total = quotaTotal,
+                    isPremium = false,
+                    onUpgrade = onUpgrade
+                )
+            }
         }
     }
 }
@@ -722,10 +978,11 @@ private fun RunningControl(onCancel: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 16.dp)
+            .glass(PillShape, blur = true),
         shape = PillShape,
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp
+        shadowElevation = glassElevation(2.dp)
     ) {
         Row(
             modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 2.dp, bottom = 2.dp),
@@ -805,10 +1062,10 @@ fun PendingActionPanel(
     ) {
         actions.forEach { action ->
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().glass(GroupShape, blur = true),
                 shape = GroupShape,
                 color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 3.dp
+                shadowElevation = glassElevation(3.dp)
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -862,18 +1119,18 @@ fun PendingActionPanel(
 
 // ==================== SUGGESTION CHIPS ====================
 
+/** Pilihan lanjutan di ujung chat: satu baris per pilihan, rata kiri seperti balasan yang tinggal dipilih. */
 @Composable
-fun SuggestionChips(
+fun FollowUpOptions(
     suggestions: List<String>,
     onTap: (String) -> Unit
 ) {
-    LazyRow(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        // Padding vertikal memberi ruang bayangan chip supaya tidak terpotong
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalAlignment = Alignment.Start
     ) {
-        items(suggestions) { suggestion ->
+        suggestions.forEach { suggestion ->
             SuggestionChip(
                 text = suggestion,
                 onClick = { onTap(suggestion) }
@@ -891,10 +1148,11 @@ fun SuggestionChip(
     val interactionSource = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
-        modifier = Modifier.pressScale(interactionSource),
+        // Chip ikut di-scroll di dalam chat, jadi kacanya tanpa blur
+        modifier = Modifier.pressScale(interactionSource).glass(PillShape),
         shape = PillShape,
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
+        shadowElevation = glassElevation(1.dp),
         interactionSource = interactionSource
     ) {
         Row(
@@ -953,15 +1211,14 @@ private fun InputBar(
     imeAction: ImeAction,
     onSubmit: () -> Unit,
     submitIcon: ImageVector,
-    submitDescription: String
+    submitDescription: String,
+    modifier: Modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
+        modifier = modifier.glass(CardShape, blur = true),
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 4.dp
+        shadowElevation = glassElevation(4.dp)
     ) {
         Row(
             modifier = Modifier
@@ -1050,19 +1307,55 @@ fun ChatInputField(
     value: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
-    isEnabled: Boolean
+    isEnabled: Boolean,
+    onNewChat: (() -> Unit)? = null,
+    canStartNewChat: Boolean = false
 ) {
-    InputBar(
-        value = value,
-        onValueChange = onValueChange,
-        placeholder = if (isEnabled) "Kasih perintah ke Dora..." else "Tunggu Dora selesai...",
-        enabled = isEnabled,
-        singleLine = false,
-        imeAction = ImeAction.Send,
-        onSubmit = onSend,
-        submitIcon = Icons.Outlined.ArrowUpward,
-        submitDescription = "Send"
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.Bottom
+    ) {
+        if (onNewChat != null) {
+            // Tombol chat baru berdiri sendiri di kiri kolom input
+            val newChatSource = remember { MutableInteractionSource() }
+            Surface(
+                onClick = onNewChat,
+                enabled = canStartNewChat,
+                modifier = Modifier
+                    .pressScale(newChatSource)
+                    .size(56.dp)
+                    .glass(CircleShape, blur = true),
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = glassElevation(4.dp),
+                interactionSource = newChatSource
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Outlined.Add,
+                        contentDescription = "Chat baru",
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canStartNewChat) 1f else 0.4f),
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            }
+        }
+        InputBar(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = if (isEnabled) "Kasih perintah ke Dora..." else "Tunggu Dora selesai...",
+            enabled = isEnabled,
+            singleLine = false,
+            imeAction = ImeAction.Send,
+            onSubmit = onSend,
+            submitIcon = Icons.Outlined.ArrowUpward,
+            submitDescription = "Send",
+            modifier = Modifier.weight(1f)
+        )
+    }
 }
 
 // ==================== CHAT BUBBLES ====================
@@ -1076,9 +1369,10 @@ fun UserBubble(text: String) {
         horizontalArrangement = Arrangement.End
     ) {
         Surface(
+            modifier = Modifier.glass(RoundedCornerShape(22.dp)),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surface,
-            shadowElevation = 1.dp
+            shadowElevation = glassElevation(1.dp)
         ) {
             Text(
                 text = text,
@@ -1098,7 +1392,7 @@ fun AgentBubble(
     onCopy: ((String) -> Unit)? = null
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().glass(CardShape),
         shape = CardShape,
         color = MaterialTheme.colorScheme.surfaceVariant
     ) {
@@ -1188,6 +1482,7 @@ fun AgentTypingIndicator() {
 
     Row(modifier = Modifier.fillMaxWidth()) {
         Surface(
+            modifier = Modifier.glass(PillShape),
             shape = PillShape,
             color = MaterialTheme.colorScheme.surfaceVariant
         ) {
@@ -1230,10 +1525,15 @@ fun AgentTypingIndicator() {
     }
 }
 
-// ==================== SHEETS ====================
+// ==================== PANEL SAMPING ====================
 
-/** Lembar bawah bergaya kartu: pegangan, judul di tengah, aksi di kiri-kanan. */
-@OptIn(ExperimentalMaterial3Api::class)
+private val PanelCorner = 32.dp
+
+/**
+ * Panel yang meluncur dari sisi tombol pembukanya: judul di tengah, aksi di kiri-kanan.
+ * Digambar di jendela yang sama dengan layar utama dan digerakkan lewat graphicsLayer, jadi tidak ada
+ * jendela kedua yang berebut buffer tiap frame. Menutup selalu lewat animasi keluar dulu.
+ */
 @Composable
 private fun BeresinSheet(
     title: String,
@@ -1242,139 +1542,130 @@ private fun BeresinSheet(
     confirmEnabled: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
+    fromEnd: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.statusBarsPadding(),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
-        ) {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.align(Alignment.CenterStart),
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            ) {
-                Text(dismissLabel)
-            }
-            Text(
-                title,
-                modifier = Modifier.align(Alignment.Center),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-            Surface(
-                onClick = onConfirm,
-                enabled = confirmEnabled,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 4.dp),
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = if (confirmEnabled) 2.dp else 0.dp
-            ) {
-                Text(
-                    confirmLabel,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (confirmEnabled) MaterialTheme.colorScheme.onSurface
-                        else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                )
-            }
-        }
+    val progress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    var closing by remember { mutableStateOf(false) }
+    var panelWidth by remember { mutableIntStateOf(0) }
+    val side = if (fromEnd) 1f else -1f
+    val slide = remember { spring<Float>(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow, visibilityThreshold = 0.002f) }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .imePadding()
-                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-            content = content
-        )
+    fun close(then: () -> Unit) {
+        if (closing) return
+        closing = true
+        focusManager.clearFocus()
+        scope.launch {
+            progress.animateTo(0f, slide)
+            then()
+        }
     }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun HistorySheet(
-    sessions: List<ChatSessionSummary>,
-    currentSessionId: String,
-    onOpen: (String) -> Unit,
-    onDelete: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        modifier = Modifier.statusBarsPadding(),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentColor = MaterialTheme.colorScheme.onBackground
+    LaunchedEffect(Unit) { progress.animateTo(1f, slide) }
+    BackHandler { close(onDismiss) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .drawBehind { drawRect(Color.Black, alpha = 0.55f * progress.value) }
+            .pointerInput(Unit) { detectTapGestures { close(onDismiss) } }
     ) {
-        Box(
+        Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+                .align(if (fromEnd) Alignment.CenterEnd else Alignment.CenterStart)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(0.88f)
+                .fillMaxHeight()
+                .onSizeChanged { panelWidth = it.width }
+                .graphicsLayer { translationX = side * (1f - progress.value) * size.width }
+                // Ketukan di dalam panel tidak boleh tembus ke latar dan menutupnya
+                .pointerInput(Unit) { detectTapGestures { } }
+                .draggable(
+                    orientation = Orientation.Horizontal,
+                    enabled = !closing,
+                    state = rememberDraggableState { delta ->
+                        if (panelWidth > 0) {
+                            val next = (progress.value - side * delta / panelWidth).coerceIn(0f, 1f)
+                            scope.launch { progress.snapTo(next) }
+                        }
+                    },
+                    onDragStopped = { velocity ->
+                        // Lempar ke arah sisi asal, atau lepas setelah lewat setengah jalan: tutup
+                        if (side * velocity > 900f || progress.value < 0.55f) close(onDismiss)
+                        else progress.animateTo(1f, slide)
+                    }
+                ),
+            shape = if (fromEnd) RoundedCornerShape(topStart = PanelCorner, bottomStart = PanelCorner)
+                else RoundedCornerShape(topEnd = PanelCorner, bottomEnd = PanelCorner),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onBackground
         ) {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.align(Alignment.CenterStart),
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            ) {
-                Text("Tutup")
-            }
-            Text(
-                "Riwayat chat",
-                modifier = Modifier.align(Alignment.Center),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-
-        if (sessions.isEmpty()) {
-            Text(
-                "Belum ada riwayat. Chat yang lo kirim bakal muncul di sini.",
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 32.dp, vertical = 48.dp),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(top = 8.dp)
             ) {
-                items(sessions, key = { it.id }) { session ->
-                    HistoryRow(
-                        session = session,
-                        isCurrent = session.id == currentSessionId,
-                        onOpen = { onOpen(session.id) },
-                        onDelete = { onDelete(session.id) },
-                        modifier = Modifier.animateItem()
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                ) {
+                    TextButton(
+                        onClick = { close(onDismiss) },
+                        modifier = Modifier.align(Alignment.CenterStart),
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    ) {
+                        Text(dismissLabel)
+                    }
+                    Text(
+                        title,
+                        modifier = Modifier.align(Alignment.Center),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    Surface(
+                        onClick = { close(onConfirm) },
+                        enabled = confirmEnabled,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 4.dp)
+                            .glass(PillShape),
+                        shape = PillShape,
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = glassElevation(if (confirmEnabled) 2.dp else 0.dp)
+                    ) {
+                        Text(
+                            confirmLabel,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (confirmEnabled) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                    }
                 }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .imePadding()
+                        .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                    content = content
+                )
             }
         }
     }
 }
 
 @Composable
-private fun HistoryRow(
+internal fun HistoryRow(
     session: ChatSessionSummary,
     isCurrent: Boolean,
     onOpen: () -> Unit,
@@ -1385,7 +1676,7 @@ private fun HistoryRow(
     var confirmDelete by remember { mutableStateOf(false) }
     Surface(
         onClick = onOpen,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().glass(GroupShape),
         shape = GroupShape,
         color = MaterialTheme.colorScheme.surface
     ) {
@@ -1464,7 +1755,7 @@ private fun SectionLabel(text: String) {
 @Composable
 private fun GroupCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().glass(GroupShape),
         shape = GroupShape,
         color = MaterialTheme.colorScheme.surface
     ) {
@@ -1486,6 +1777,8 @@ private fun sheetFieldColors() = TextFieldDefaults.colors(
 
 @Composable
 fun SettingsDialog(
+    currentTheme: AppTheme,
+    onThemeChange: (AppTheme) -> Unit,
     account: Account?,
     googleSignInAvailable: Boolean,
     isSigningIn: Boolean,
@@ -1525,6 +1818,51 @@ fun SettingsDialog(
             onGoogleSignIn = onGoogleSignIn,
             onSignOut = onSignOut
         )
+
+        SectionLabel("Tampilan")
+
+        GroupCard {
+            AppTheme.entries.forEachIndexed { index, theme ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onThemeChange(theme) }
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (theme == AppTheme.GLASS) Icons.Outlined.BlurOn else Icons.Outlined.Contrast,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Text(
+                        theme.label,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    AnimatedVisibility(
+                        visible = currentTheme == theme,
+                        enter = fadeIn(softSpring()) + scaleIn(snappySpring(), initialScale = 0.4f),
+                        exit = fadeOut(softSpring()) + scaleOut(softSpring(), targetScale = 0.4f)
+                    ) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = "Dipilih",
+                            tint = Clay,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                if (index < AppTheme.entries.lastIndex) {
+                    HorizontalDivider(
+                        modifier = Modifier.padding(start = 52.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+                }
+            }
+        }
 
         SectionLabel("Provider")
 
@@ -1721,7 +2059,8 @@ private fun AccountSection(
                 enabled = enabled,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pressScale(interactionSource),
+                    .pressScale(interactionSource)
+                    .glass(PillShape),
                 shape = PillShape,
                 color = MaterialTheme.colorScheme.surface,
                 interactionSource = interactionSource
@@ -1794,7 +2133,8 @@ fun PremiumDialog(
         confirmLabel = "Aktifkan",
         confirmEnabled = token.isNotBlank(),
         onDismiss = onDismiss,
-        onConfirm = { onSaveToken(token) }
+        onConfirm = { onSaveToken(token) },
+        fromEnd = true
     ) {
         SectionLabel("Keuntungan")
 
