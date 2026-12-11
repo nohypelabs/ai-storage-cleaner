@@ -299,11 +299,13 @@ fun rememberLiquidGlassAmbientPhase(): State<Float> {
 }
 
 /**
- * Kanvas di balik kaca: gelap dengan bola cahaya safir dan ungu yang bergeser pelan, supaya kaca
- * punya sesuatu untuk dibiaskan. Pasang di elemen yang juga menjadi `hazeSource`.
+ * Kanvas di balik kaca: gelap dengan aurora (safir, ungu, sian, magenta) dan pita cahaya miring yang
+ * bergeser pelan. Pita memberi kaca garis terang untuk "ditangkap": dibanding bola cahaya saja, tepi
+ * dan isi kartu jadi lebih kontras terhadap latar tanpa menurunkan keterbacaan teks. Pasang di elemen
+ * yang juga menjadi `hazeSource`.
  *
- * Gradiennya digambar ke bitmap kecil lalu diregangkan: tiga gradien radial selayar penuh terlalu
- * mahal untuk digambar ulang tiap frame saat daftar di-scroll.
+ * Gradiennya digambar ke bitmap kecil lalu diregangkan: gradien selayar penuh terlalu mahal untuk
+ * digambar ulang tiap frame saat daftar di-scroll.
  */
 @Composable
 fun Modifier.liquidGlassAmbientBackground(phase: State<Float>? = null): Modifier {
@@ -331,6 +333,11 @@ fun Modifier.liquidGlassAmbientBackground(phase: State<Float>? = null): Modifier
     }
 }
 
+private val AmbientCyan = Color(0xFF0891B2)
+private val AmbientMagenta = Color(0xFFBE185D)
+private val AmbientSky = Color(0xFF60A5FA)
+private val AmbientLilac = Color(0xFFA78BFA)
+
 private fun DrawScope.drawAmbient(phase: Float) {
     drawRect(LiquidGlassTokens.Canvas)
     val angle = phase * 2f * PI.toFloat()
@@ -349,7 +356,27 @@ private fun DrawScope.drawAmbient(phase: Float) {
         )
     }
 
-    orb(LiquidGlassTokens.AmbientSapphire.copy(alpha = 0.22f), 0.86f, 0.14f, 0.95f, 0.10f, 0.06f, 1f, 0f)
-    orb(LiquidGlassTokens.AmbientViolet.copy(alpha = 0.16f), 0.10f, 0.55f, 0.85f, 0.08f, 0.09f, 2f, 1.7f)
-    orb(LiquidGlassTokens.AmbientSapphire.copy(alpha = 0.14f), 0.70f, 0.96f, 1.00f, 0.12f, 0.05f, 1f, 3.4f)
+    // Pita cahaya miring: garis tengahnya lewat (x, y) dan naik-turun pelan; width = setengah lebar pita
+    fun ribbon(color: Color, x: Float, y: Float, tilt: Float, width: Float, drift: Float, turns: Float, offset: Float) {
+        val cx = size.width * x
+        val cy = size.height * (y + drift * sin(angle * turns + offset))
+        val nx = -sin(tilt)
+        val ny = cos(tilt)
+        val half = size.width * width
+        drawRect(
+            Brush.linearGradient(
+                0f to Color.Transparent, 0.5f to color, 1f to Color.Transparent,
+                start = Offset(cx - nx * half, cy - ny * half),
+                end = Offset(cx + nx * half, cy + ny * half)
+            )
+        )
+    }
+
+    orb(LiquidGlassTokens.AmbientSapphire.copy(alpha = 0.34f), 0.86f, 0.12f, 0.80f, 0.10f, 0.06f, 1f, 0f)
+    orb(LiquidGlassTokens.AmbientViolet.copy(alpha = 0.28f), 0.08f, 0.55f, 0.75f, 0.08f, 0.09f, 2f, 1.7f)
+    orb(AmbientCyan.copy(alpha = 0.18f), 0.85f, 0.90f, 0.70f, 0.10f, 0.05f, 1f, 3.4f)
+    orb(AmbientMagenta.copy(alpha = 0.12f), 0.12f, 0.98f, 0.55f, 0.08f, 0.04f, 2f, 0.6f)
+    ribbon(AmbientSky.copy(alpha = 0.28f), 0.5f, 0.30f, -0.45f, 0.15f, 0.05f, 1f, 0.4f)
+    ribbon(AmbientLilac.copy(alpha = 0.22f), 0.5f, 0.68f, -0.30f, 0.11f, 0.06f, 2f, 2.1f)
+    ribbon(AmbientSky.copy(alpha = 0.12f), 0.5f, 0.95f, -0.55f, 0.10f, 0.04f, 1f, 4.0f)
 }
