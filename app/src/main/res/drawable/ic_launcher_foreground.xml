@@ -1,17 +1,58 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Kilau besar: tanda "bersih" -->
-    <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M51,36 C53,49 60,56 73,58 C60,60 53,67 51,80 C49,67 42,60 29,58 C42,56 49,49 51,36 Z" />
+    <!-- Lensa kaca: isi tembus pandang yang lebih terang di atas -->
+    <path android:pathData="M54,54m-31,0a31,31 0,1 1,62 0a31,31 0,1 1,-62 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54"
+                android:startY="23"
+                android:endX="54"
+                android:endY="85">
+                <item android:offset="0" android:color="#3DFFFFFF" />
+                <item android:offset="0.55" android:color="#12FFFFFF" />
+                <item android:offset="1" android:color="#08FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
 
-    <!-- Kilau kecil -->
+    <!-- Tepi kaca: terang di kiri atas, memudar ke kanan bawah -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M70,30 C71,36 74,39 80,40 C74,41 71,44 70,50 C69,44 66,41 60,40 C66,39 69,36 70,30 Z" />
+        android:pathData="M54,54m-30.4,0a30.4,30.4 0,1 1,60.8 0a30.4,30.4 0,1 1,-60.8 0"
+        android:strokeWidth="1.2">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:type="linear"
+                android:startX="30"
+                android:startY="26"
+                android:endX="80"
+                android:endY="84">
+                <item android:offset="0" android:color="#CCFFFFFF" />
+                <item android:offset="0.5" android:color="#33FFFFFF" />
+                <item android:offset="1" android:color="#66FFFFFF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.82"
+        android:scaleY="0.82">
+        <!-- Kilau besar: tanda "bersih" -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M51,36 C53,49 60,56 73,58 C60,60 53,67 51,80 C49,67 42,60 29,58 C42,56 49,49 51,36 Z" />
+
+        <!-- Kilau kecil -->
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M70,30 C71,36 74,39 80,40 C74,41 71,44 70,50 C69,44 66,41 60,40 C66,39 69,36 70,30 Z" />
+    </group>
 </vector>
