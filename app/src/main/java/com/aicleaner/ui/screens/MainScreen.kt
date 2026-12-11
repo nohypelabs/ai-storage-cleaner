@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,12 +26,17 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.ListAlt
 import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalFocusManager
@@ -82,6 +88,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import com.aicleaner.scanner.FileCategory
 import androidx.compose.ui.platform.LocalDensity
 import androidx.credentials.exceptions.GetCredentialCancellationException
@@ -558,45 +565,101 @@ fun BeresinHeader(
             // Logo mengambang; geraknya makin cepat selagi asisten bekerja
             HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center))
 
-            // Belum premium: kapsul berlabel supaya jelas bisa di-upgrade. Sudah premium: tinggal lencana.
-            val premiumSource = remember { MutableInteractionSource() }
-            Surface(
+            PremiumButton(
+                isPremium = isPremium,
                 onClick = onPremiumClick,
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .pressScale(premiumSource)
-                    .height(48.dp)
-                    .glass(PillShape, blur = true),
-                shape = PillShape,
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = glassElevation(3.dp),
-                interactionSource = premiumSource
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = if (isPremium) 13.dp else 16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        if (isPremium) Icons.Outlined.WorkspacePremium else Icons.Outlined.AutoAwesome,
-                        contentDescription = if (isPremium) "Premium" else "Upgrade ke Premium",
-                        modifier = Modifier.size(if (isPremium) 22.dp else 18.dp)
-                    )
-                    if (!isPremium) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            "Pro",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.sp
+                modifier = Modifier.align(Alignment.CenterEnd)
+            )
+        }
+    }
+}
+
+private val PremiumGold = Color(0xFFF6CD86)
+private val PremiumTint = Brush.linearGradient(listOf(PremiumGold, Clay))
+private val PremiumRim = Brush.linearGradient(
+    listOf(PremiumGold.copy(alpha = 0.95f), Clay.copy(alpha = 0.30f), PremiumGold.copy(alpha = 0.55f))
+)
+
+/** Warna emas-terakota untuk isi tombol premium; digambar ulang di atas ikon dan teksnya. */
+private fun Modifier.premiumTint(): Modifier = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+        drawRect(PremiumTint, blendMode = BlendMode.SrcIn)
+    }
+
+/**
+ * Tombol premium di header. Belum premium: kapsul "Upgrade" bertepi emas supaya jelas bisa diketuk.
+ * Sudah premium: tinggal mahkotanya, tetap dengan tepi emas sebagai tanda statusnya.
+ */
+@Composable
+private fun PremiumButton(isPremium: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .pressScale(interactionSource)
+            .height(48.dp)
+            .then(if (isPremium) Modifier.width(48.dp) else Modifier)
+            .glass(PillShape, blur = true)
+            .border(1.2.dp, PremiumRim, PillShape),
+        shape = PillShape,
+        color = MaterialTheme.colorScheme.surface,
+        shadowElevation = glassElevation(3.dp),
+        interactionSource = interactionSource
+    ) {
+        Row(
+            modifier = Modifier
+                // Pendar hangat dari sisi ikon
+                .drawBehind {
+                    drawRect(
+                        Brush.radialGradient(
+                            listOf(PremiumGold.copy(alpha = 0.20f), Color.Transparent),
+                            center = Offset(size.height / 2f, size.height / 2f),
+                            radius = size.height * 0.9f
                         )
-                    }
+                    )
                 }
             }
+                .padding(start = if (isPremium) 0.dp else 14.dp, end = if (isPremium) 0.dp else 16.dp)
+                .premiumTint(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                CrownIcon,
+                contentDescription = if (isPremium) "Premium aktif" else null,
+                modifier = Modifier.size(if (isPremium) 24.dp else 20.dp)
+            )
+            if (!isPremium) {
+                Spacer(modifier = Modifier.width(7.dp))
+                Text(
+                    "Upgrade",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.sp
+                )
         }
     }
 }
 
 @Composable
+/** Mahkota garis, setebal ikon panel samping. */
+private val CrownIcon: ImageVector by lazy {
+    ImageVector.Builder("Crown", 24.dp, 24.dp, 24f, 24f).apply {
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(3.5f, 8.5f); lineTo(7.8f, 12.4f); lineTo(12f, 5.5f); lineTo(16.2f, 12.4f); lineTo(20.5f, 8.5f)
+            lineTo(18.6f, 17f); horizontalLineTo(5.4f); close()
+            moveTo(6f, 20.3f); horizontalLineTo(18f)
+        }
+    }.build()
+}
+
 internal fun HeaderIconButton(
     icon: ImageVector,
     contentDescription: String,
