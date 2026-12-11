@@ -230,7 +230,8 @@ internal fun PageHeader(
 
 /**
  * Tab bar mengambang selebar kolom input chat: kapsul berisi tab utama, lalu Ringkasan sebagai
- * tombol bulat terpisah di kanan. Hanya ikon; [expanded] false memendekkannya saat konten di-scroll.
+ * tombol bulat terpisah di kanan. [expanded] false memendekkannya jadi deretan ikon saat konten
+ * di-scroll; lebarnya tetap.
  */
 @Composable
 internal fun HomeTabBar(
@@ -240,7 +241,7 @@ internal fun HomeTabBar(
     modifier: Modifier = Modifier
 ) {
     val height by animateDpAsState(
-        targetValue = if (expanded) 60.dp else 50.dp,
+        targetValue = if (expanded) 64.dp else 52.dp,
         animationSpec = softSpring(),
         label = "tabBarHeight"
     )
@@ -262,6 +263,7 @@ internal fun HomeTabBar(
                 TabItem(
                     tab = tab,
                     selected = tab == selected,
+                    showLabel = expanded,
                     onClick = { onSelect(tab) },
                     modifier = Modifier.weight(1f)
                 )
@@ -276,6 +278,7 @@ internal fun HomeTabBar(
             TabItem(
                 tab = HomeTab.SUMMARY,
                 selected = selected == HomeTab.SUMMARY,
+                showLabel = expanded,
                 onClick = { onSelect(HomeTab.SUMMARY) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -309,6 +312,7 @@ private fun Modifier.tabBarSurface(shape: Shape): Modifier =
 private fun TabItem(
     tab: HomeTab,
     selected: Boolean,
+    showLabel: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -320,7 +324,8 @@ private fun TabItem(
         animationSpec = softSpring(),
         label = "tabHighlight"
     )
-    Box(
+    val content = if (selected) ink else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
         modifier = modifier
             .fillMaxHeight()
             .pressScale(interactionSource)
@@ -345,14 +350,33 @@ private fun TabItem(
                 role = Role.Tab,
                 onClick = onClick
             ),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Icon(
             if (selected) tab.selectedIcon else tab.icon,
-            contentDescription = tab.label,
-            tint = if (selected) ink else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(24.dp)
+            // Saat label disembunyikan, ikon yang membawa namanya
+            contentDescription = if (showLabel) null else tab.label,
+            tint = content,
+            modifier = Modifier.size(22.dp)
         )
+        AnimatedVisibility(
+            visible = showLabel,
+            enter = expandVertically(softSpring()) + fadeIn(softSpring()),
+            exit = shrinkVertically(softSpring()) + fadeOut(softSpring())
+        ) {
+            Text(
+                tab.label,
+                style = MaterialTheme.typography.labelSmall,
+                fontSize = 10.sp,
+                letterSpacing = 0.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = content,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
     }
 }
 
