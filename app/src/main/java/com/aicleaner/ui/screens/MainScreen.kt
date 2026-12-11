@@ -87,8 +87,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import com.aicleaner.scanner.FileCategory
 import androidx.compose.ui.platform.LocalDensity
 import androidx.credentials.exceptions.GetCredentialCancellationException
@@ -620,7 +620,6 @@ private fun PremiumButton(isPremium: Boolean, onClick: () -> Unit, modifier: Mod
                         )
                     )
                 }
-            }
                 .padding(start = if (isPremium) 0.dp else 14.dp, end = if (isPremium) 0.dp else 16.dp)
                 .premiumTint(),
             horizontalArrangement = Arrangement.Center,
@@ -639,11 +638,11 @@ private fun PremiumButton(isPremium: Boolean, onClick: () -> Unit, modifier: Mod
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.sp
                 )
+            }
         }
     }
 }
 
-@Composable
 /** Mahkota garis, setebal ikon panel samping. */
 private val CrownIcon: ImageVector by lazy {
     ImageVector.Builder("Crown", 24.dp, 24.dp, 24f, 24f).apply {
@@ -660,6 +659,7 @@ private val CrownIcon: ImageVector by lazy {
     }.build()
 }
 
+@Composable
 internal fun HeaderIconButton(
     icon: ImageVector,
     contentDescription: String,
@@ -792,6 +792,19 @@ fun ChatScreen(
     // Pesan yang sudah ada saat layar dibuka tidak dianimasikan; hanya yang baru datang.
     val shownMessages = remember { messages.indices.toMutableSet() }
 
+    // Pilihan lanjutan duduk di dalam bubble asisten yang paling akhir
+    val followUps = if (!isAgentRunning && !isOnboarding) suggestions else emptyList()
+    val followUpHost = messages.lastIndex.takeIf { followUps.isNotEmpty() && messages[it] is ChatMessage.Agent }
+    // Bubble yang memanjang karena pilihannya muncul tetap terlihat utuh kalau user memang sedang di ujung chat
+    LaunchedEffect(followUps) {
+        val info = listState.layoutInfo
+        val atEnd = (info.visibleItemsInfo.lastOrNull()?.index ?: -1) >= info.totalItemsCount - 1
+        if (followUps.isNotEmpty() && atEnd && info.totalItemsCount > 0) {
+            delay(120)
+            listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1, Int.MAX_VALUE / 2)
+        }
+    }
+
     // Auto-scroll to bottom when new messages arrive
     LaunchedEffect(messages.size, isAgentRunning) {
         if (messages.isEmpty()) {
@@ -849,6 +862,8 @@ fun ChatScreen(
                             text = message.text,
                             steps = message.steps,
                             success = message.success,
+                            followUps = if (index == followUpHost) followUps else emptyList(),
+                            onFollowUp = onSuggestionTap,
                             onCopy = { text ->
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Beresin", text))
@@ -863,11 +878,21 @@ fun ChatScreen(
                 }
             }
 
-            // Pilihan lanjutan menempel di ujung percakapan, bukan di panel input
-            if (suggestions.isNotEmpty() && !isAgentRunning && !isOnboarding) {
+            // Tanpa bubble asisten di ujung chat, pilihannya tampil sebagai bubble sendiri
+            if (followUps.isNotEmpty() && followUpHost == null) {
                 item(key = "followups") {
                     Box(modifier = Modifier.animateItem().enterOnce(animate = true)) {
-                        FollowUpOptions(suggestions = suggestions, onTap = onSuggestionTap)
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().glass(CardShape),
+                            shape = CardShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            FollowUpOptions(
+                                suggestions = followUps,
+                                onTap = onSuggestionTap,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1141,59 +1166,64 @@ fun PendingActionPanel(
 
 // ==================== SUGGESTION CHIPS ====================
 
-/** Pilihan lanjutan di ujung chat: satu baris per pilihan, rata kiri seperti balasan yang tinggal dipilih. */
+/**
+ * Pilihan lanjutan di dalam bubble asisten: satu kelompok baris yang menyatu, tiap baris satu balasan
+ * yang tinggal diketuk.
+ */
 @Composable
 fun FollowUpOptions(
     suggestions: List<String>,
-    onTap: (String) -> Unit
+    onTap: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val line = MaterialTheme.colorScheme.outlineVariant
     Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalAlignment = Alignment.Start
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(FollowUpShape)
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.05f))
+            .border(1.dp, line, FollowUpShape)
     ) {
-        suggestions.forEach { suggestion ->
-            SuggestionChip(
-                text = suggestion,
-                onClick = { onTap(suggestion) }
-            )
+        suggestions.forEachIndexed { index, suggestion ->
+            if (index > 0) HorizontalDivider(modifier = Modifier.padding(start = 46.dp), color = line)
+            FollowUpRow(text = suggestion, onClick = { onTap(suggestion) })
         }
     }
 }
 
+private val FollowUpShape = RoundedCornerShape(18.dp)
+
 @Composable
-fun SuggestionChip(
-    text: String,
-    onClick: () -> Unit
-) {
+private fun FollowUpRow(text: String, onClick: () -> Unit) {
     val icon = remember(text) { suggestionIcon(text) }
-    val interactionSource = remember { MutableInteractionSource() }
-    Surface(
-        onClick = onClick,
-        // Chip ikut di-scroll di dalam chat, jadi kacanya tanpa blur
-        modifier = Modifier.pressScale(interactionSource).glass(PillShape),
-        shape = PillShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = glassElevation(1.dp),
-        interactionSource = interactionSource
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(start = 14.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = text,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            Icons.AutoMirrored.Outlined.ArrowForward,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 
@@ -1411,8 +1441,11 @@ fun AgentBubble(
     text: String,
     steps: List<AgentStep> = emptyList(),
     success: Boolean = true,
+    followUps: List<String> = emptyList(),
+    onFollowUp: (String) -> Unit = {},
     onCopy: ((String) -> Unit)? = null
 ) {
+    val canCopy = onCopy != null && text.isNotBlank()
     Surface(
         modifier = Modifier.fillMaxWidth().glass(CardShape),
         shape = CardShape,
@@ -1457,10 +1490,34 @@ fun AgentBubble(
                 )
             }
 
+            // Pilihan terakhir tetap tergambar selama animasi tutupnya
+            var shownFollowUps by remember { mutableStateOf(followUps) }
+            if (followUps.isNotEmpty()) shownFollowUps = followUps
+            AnimatedVisibility(
+                visible = followUps.isNotEmpty(),
+                enter = expandVertically(softSpring()) + fadeIn(softSpring()),
+                exit = shrinkVertically(softSpring()) + fadeOut(softSpring())
+            ) {
+                FollowUpOptions(
+                    suggestions = shownFollowUps,
+                    onTap = onFollowUp,
+                    // Kelompok pilihan sedikit lebih lebar dari teks supaya sejajar dengan lengkung bubble
+                    modifier = Modifier
+                        .padding(top = 16.dp, bottom = if (canCopy) 0.dp else 4.dp)
+                        .layout { measurable, constraints ->
+                            val extra = 8.dp.roundToPx()
+                            val placeable = measurable.measure(
+                                constraints.copy(maxWidth = constraints.maxWidth + extra * 2)
+                            )
+                            layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+                        }
+                )
+            }
+
             // Copy button
-            if (onCopy != null && text.isNotBlank()) {
+            if (canCopy) {
                 TextButton(
-                    onClick = { onCopy(text) },
+                    onClick = { onCopy?.invoke(text) },
                     modifier = Modifier.align(Alignment.End),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                     colors = ButtonDefaults.textButtonColors(
