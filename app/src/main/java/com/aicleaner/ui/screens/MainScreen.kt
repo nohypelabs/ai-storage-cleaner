@@ -1,5 +1,6 @@
 package com.aicleaner.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -44,13 +45,23 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aicleaner.ai.AgentStep
 import com.aicleaner.ai.StepType
+import com.aicleaner.auth.Account
+import com.aicleaner.auth.requestGoogleIdToken
+import com.aicleaner.history.ChatSessionSummary
 import com.aicleaner.ui.theme.*
 import com.aicleaner.viewmodel.ChatMessage
 import com.aicleaner.viewmodel.MainViewModel
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 private val CardShape = RoundedCornerShape(28.dp)
 private val GroupShape = RoundedCornerShape(24.dp)
@@ -113,6 +124,7 @@ fun MainScreen(
     val isAgentRunning = uiState is MainViewModel.UiState.AgentRunning
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showPremiumDialog by remember { mutableStateOf(false) }
+    var showHistorySheet by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
@@ -168,6 +180,7 @@ fun MainScreen(
                 onPremiumClick = { showPremiumDialog = true },
                 onClearChat = { viewModel.clearChat() },
                 onSettingsClick = { showSettingsDialog = true },
+                onHistoryClick = { showHistorySheet = true },
                 statusBarHeight = statusBarHeight,
                 modifier = Modifier.align(Alignment.TopCenter)
             )
@@ -176,7 +189,33 @@ fun MainScreen(
 
     // Settings Dialog
     if (showSettingsDialog) {
+        val account by viewModel.account.collectAsState()
+        val isSigningIn by viewModel.isSigningIn.collectAsState()
+        val authError by viewModel.authError.collectAsState()
+        val activity = LocalContext.current as? Activity
+        val scope = rememberCoroutineScope()
         SettingsDialog(
+            account = account,
+            googleSignInAvailable = viewModel.isGoogleSignInAvailable(),
+            isSigningIn = isSigningIn,
+            authError = authError,
+            onGoogleSignIn = {
+                viewModel.clearAuthError()
+                if (activity != null) {
+                    scope.launch {
+                        try {
+                            viewModel.signInWithGoogle(
+                                requestGoogleIdToken(activity, viewModel.getGoogleClientId())
+                            )
+                        } catch (e: GetCredentialCancellationException) {
+                            // User menutup pemilih akun: bukan error
+                        } catch (e: Exception) {
+                            viewModel.onGoogleSignInFailed("Login Google gagal. Coba lagi.")
+                        }
+                    }
+                }
+            },
+            onSignOut = { viewModel.signOut() },
             currentProvider = viewModel.getProviderType(),
             currentKey = viewModel.getApiKey(),
             currentModel = viewModel.getModel(),
@@ -186,6 +225,21 @@ fun MainScreen(
                 viewModel.saveConfig(provider, key, model, baseUrl)
                 showSettingsDialog = false
             }
+        )
+    }
+
+    if (showHistorySheet) {
+        val chatSessions by viewModel.chatSessions.collectAsState()
+        val currentSessionId by viewModel.currentSessionId.collectAsState()
+        HistorySheet(
+            sessions = chatSessions,
+            currentSessionId = currentSessionId,
+            onOpen = {
+                viewModel.openChatSession(it)
+                showHistorySheet = false
+            },
+            onDelete = { viewModel.deleteChatSession(it) },
+            onDismiss = { showHistorySheet = false }
         )
     }
 
@@ -214,6 +268,7 @@ fun BeresinHeader(
     onPremiumClick: () -> Unit,
     onClearChat: () -> Unit,
     onSettingsClick: () -> Unit,
+    onHistoryClick: () -> Unit,
     modifier: Modifier = Modifier,
     statusBarHeight: Dp = 0.dp
 ) {
@@ -238,12 +293,31 @@ fun BeresinHeader(
                 .fillMaxWidth()
                 .height(HeaderHeight)
         ) {
-            HeaderIconButton(
-                icon = Icons.Outlined.Tune,
-                contentDescription = "Settings",
-                onClick = onSettingsClick,
-                modifier = Modifier.align(Alignment.CenterStart)
-            )
+            // Pengaturan dan riwayat dalam satu kapsul, seimbang dengan kapsul kanan
+            Surface(
+                modifier = Modifier.align(Alignment.CenterStart),
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    HeaderIconButton(
+                        icon = Icons.Outlined.Tune,
+                        contentDescription = "Settings",
+                        floating = false,
+                        onClick = onSettingsClick
+                    )
+                    HeaderIconButton(
+                        icon = Icons.Outlined.History,
+                        contentDescription = "History",
+                        floating = false,
+                        onClick = onHistoryClick
+                    )
+                }
+            }
 
             // Judul mengambang
             Surface(
@@ -1230,6 +1304,153 @@ private fun BeresinSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun HistorySheet(
+    sessions: List<ChatSessionSummary>,
+    currentSessionId: String,
+    onOpen: (String) -> Unit,
+    onDelete: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.statusBarsPadding(),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+        ) {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.CenterStart),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            ) {
+                Text("Tutup")
+            }
+            Text(
+                "Riwayat chat",
+                modifier = Modifier.align(Alignment.Center),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        if (sessions.isEmpty()) {
+            Text(
+                "Belum ada riwayat. Chat yang lo kirim bakal muncul di sini.",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 32.dp, vertical = 48.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(sessions, key = { it.id }) { session ->
+                    HistoryRow(
+                        session = session,
+                        isCurrent = session.id == currentSessionId,
+                        onOpen = { onOpen(session.id) },
+                        onDelete = { onDelete(session.id) },
+                        modifier = Modifier.animateItem()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryRow(
+    session: ChatSessionSummary,
+    isCurrent: Boolean,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    // Hapus butuh dua ketukan: ketukan pertama cuma minta konfirmasi
+    var confirmDelete by remember { mutableStateOf(false) }
+    Surface(
+        onClick = onOpen,
+        modifier = modifier.fillMaxWidth(),
+        shape = GroupShape,
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    session.title.ifBlank { "Chat tanpa judul" },
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    buildString {
+                        if (isCurrent) append("Sedang dibuka · ")
+                        append(formatHistoryTime(session.updatedAt))
+                        append(" · ${session.messageCount} pesan")
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (isCurrent) Clay else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (confirmDelete) {
+                TextButton(
+                    onClick = onDelete,
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Text("Hapus?", fontWeight = FontWeight.SemiBold)
+                }
+            } else {
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(
+                        Icons.Outlined.DeleteOutline,
+                        contentDescription = "Hapus chat",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatHistoryTime(timestamp: Long): String {
+    val locale = Locale("id", "ID")
+    val now = Calendar.getInstance()
+    val then = Calendar.getInstance().apply { timeInMillis = timestamp }
+    val sameYear = now.get(Calendar.YEAR) == then.get(Calendar.YEAR)
+    val sameDay = sameYear && now.get(Calendar.DAY_OF_YEAR) == then.get(Calendar.DAY_OF_YEAR)
+    val pattern = when {
+        sameDay -> "'Hari ini' HH.mm"
+        sameYear -> "d MMM, HH.mm"
+        else -> "d MMM yyyy"
+    }
+    return SimpleDateFormat(pattern, locale).format(Date(timestamp))
+}
+
 @Composable
 private fun SectionLabel(text: String) {
     Text(
@@ -1265,6 +1486,12 @@ private fun sheetFieldColors() = TextFieldDefaults.colors(
 
 @Composable
 fun SettingsDialog(
+    account: Account?,
+    googleSignInAvailable: Boolean,
+    isSigningIn: Boolean,
+    authError: String?,
+    onGoogleSignIn: () -> Unit,
+    onSignOut: () -> Unit,
     currentProvider: String,
     currentKey: String,
     currentModel: String,
@@ -1289,6 +1516,16 @@ fun SettingsDialog(
         onDismiss = onDismiss,
         onConfirm = { onSave(provider, key, model, baseUrl) }
     ) {
+        SectionLabel("Akun")
+        AccountSection(
+            account = account,
+            googleSignInAvailable = googleSignInAvailable,
+            isSigningIn = isSigningIn,
+            authError = authError,
+            onGoogleSignIn = onGoogleSignIn,
+            onSignOut = onSignOut
+        )
+
         SectionLabel("Provider")
 
         val providers = listOf(
@@ -1419,6 +1656,116 @@ fun SettingsDialog(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun AccountSection(
+    account: Account?,
+    googleSignInAvailable: Boolean,
+    isSigningIn: Boolean,
+    authError: String?,
+    onGoogleSignIn: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Column(modifier = Modifier.animateContentSize(softSpring())) {
+        if (account != null) {
+            GroupCard {
+                Row(
+                    modifier = Modifier.padding(start = 18.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Outlined.AccountCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Spacer(modifier = Modifier.width(14.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            account.name.ifBlank { account.email },
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (account.name.isNotBlank()) {
+                            Text(
+                                account.email,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    TextButton(
+                        onClick = onSignOut,
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    ) {
+                        Text("Keluar")
+                    }
+                }
+            }
+        } else {
+            val enabled = googleSignInAvailable && !isSigningIn
+            val contentColor = MaterialTheme.colorScheme.onSurface.copy(
+                alpha = if (googleSignInAvailable) 1f else 0.4f
+            )
+            val interactionSource = remember { MutableInteractionSource() }
+            Surface(
+                onClick = onGoogleSignIn,
+                enabled = enabled,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pressScale(interactionSource),
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.surface,
+                interactionSource = interactionSource
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isSigningIn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = contentColor
+                        )
+                    } else {
+                        Icon(
+                            Icons.Outlined.AccountCircle,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Text(
+                        if (isSigningIn) "Lagi masuk..." else "Masuk dengan Google",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor
+                    )
+                }
+            }
+            Text(
+                authError ?: if (googleSignInAvailable) {
+                    "Akun baru dibuat otomatis. Kuota dan premium ikut akun lo."
+                } else {
+                    "Login Google belum diaktifkan di build ini."
+                },
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                style = MaterialTheme.typography.labelMedium,
+                color = if (authError != null) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 

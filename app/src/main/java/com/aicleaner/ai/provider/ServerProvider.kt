@@ -23,6 +23,7 @@ class ServerProvider(
     private val provider: String = "",  // kosong = server pakai provider default-nya
     private val installId: String,
     private val premiumToken: String = "",
+    private val sessionToken: String = "",  // sesi akun Google; kosong = belum login
     private val turnId: String,
     private val appVersion: String = "1.0.0",
     override val name: String = "Server"
@@ -57,6 +58,9 @@ class ServerProvider(
             .apply {
                 if (premiumToken.isNotBlank()) {
                     addHeader("X-Beresin-Premium-Token", premiumToken)
+                }
+                if (sessionToken.isNotBlank()) {
+                    addHeader("Authorization", "Bearer $sessionToken")
                 }
             }
             .post(body.toString().toRequestBody("application/json".toMediaType()))

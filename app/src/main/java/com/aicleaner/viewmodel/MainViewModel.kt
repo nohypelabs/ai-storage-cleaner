@@ -17,14 +17,24 @@ import com.aicleaner.ai.provider.Message
 import com.aicleaner.ai.provider.OpenAICompatibleProvider
 import com.aicleaner.ai.provider.QuotaStatus
 import com.aicleaner.ai.provider.ServerProvider
+import com.aicleaner.auth.Account
+import com.aicleaner.auth.AuthClient
+import com.aicleaner.auth.AuthException
 import com.aicleaner.engine.ShellEngine
+import com.aicleaner.history.ChatHistoryStore
+import com.aicleaner.history.ChatSession
+import com.aicleaner.history.ChatSessionSummary
 import com.aicleaner.tools.PendingToolAction
 import com.aicleaner.tools.ToolRegistry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 /**
@@ -69,15 +79,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private const val KEY_INSTALL_ID = "install_id"
         private const val KEY_PREMIUM_TOKEN = "premium_token"
         private const val KEY_IS_PREMIUM = "is_premium"
+        private const val KEY_SESSION_TOKEN = "session_token"
+        private const val KEY_ACCOUNT_EMAIL = "account_email"
+        private const val KEY_ACCOUNT_NAME = "account_name"
 
         private const val KEY_QUOTA_REMAINING = "quota_remaining"
         private const val KEY_QUOTA_TOTAL = "quota_total"
         private const val KEY_QUOTA_RESET_AT = "quota_reset_at"
         private const val FREE_DAILY_QUOTA = 20
         private const val MAX_HISTORY_MESSAGES = 20
+        private const val MAX_TITLE_CHARS = 60
         private const val STORAGE_ROOT = "/storage/emulated/0"
         private const val SERVER_BASE_URL = BuildConfig.SERVER_BASE_URL
         private const val APP_VERSION = BuildConfig.VERSION_NAME
+        private const val GOOGLE_CLIENT_ID = BuildConfig.GOOGLE_CLIENT_ID
     }
 
     // Core components
@@ -113,6 +128,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val installId = getOrCreateInstallId()
     private var premiumToken = prefs.getString(KEY_PREMIUM_TOKEN, "") ?: ""
 
+    // Akun Google (opsional). Kalau login, kuota dan premium ikut akun, bukan ikut install.
+    private var sessionToken = prefs.getString(KEY_SESSION_TOKEN, "") ?: ""
+
+    private val _account = MutableStateFlow(
+        prefs.getString(KEY_ACCOUNT_EMAIL, "").orEmpty().takeIf { it.isNotBlank() && sessionToken.isNotBlank() }
+            ?.let { Account(email = it, name = prefs.getString(KEY_ACCOUNT_NAME, "").orEmpty()) }
+    )
+    val account: StateFlow<Account?> = _account
+
+    private val _isSigningIn = MutableStateFlow(false)
+    val isSigningIn: StateFlow<Boolean> = _isSigningIn
+
+    private val _authError = MutableStateFlow<String?>(null)
+    val authError: StateFlow<String?> = _authError
+
     // User info
     private var userName = prefs.getString(KEY_USER_NAME, "") ?: ""
     private var onboardingDone = prefs.getBoolean(KEY_ONBOARDING_DONE, false)
@@ -143,14 +173,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Dikirim ulang ke model supaya "bersihin semua" nyambung ke hasil scan sebelumnya
     private val conversation = mutableListOf<Message>()
 
+    // Riwayat chat: percakapan aktif disimpan tiap ada pesan baru
+    private val history = ChatHistoryStore(File(app.filesDir, "chats"))
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val historyDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private var sessionId = UUID.randomUUID().toString()
+    private var sessionTitle = ""
+
+    private val _chatSessions = MutableStateFlow<List<ChatSessionSummary>>(emptyList())
+    val chatSessions: StateFlow<List<ChatSessionSummary>> = _chatSessions
+
+    private val _currentSessionId = MutableStateFlow(sessionId)
+    val currentSessionId: StateFlow<String> = _currentSessionId
+
     private var setupJob: Job? = null
     private var agentJob: Job? = null
+    private var greetingJob: Job? = null
 
     init {
         // Auto-start greeting on launch
-        viewModelScope.launch {
+        greetingJob = viewModelScope.launch {
             delay(500) // Small delay for UI to settle
             startGreeting()
+        }
+        viewModelScope.launch {
+            _chatSessions.value = withContext(historyDispatcher) { history.list() }
         }
         // Bangun index di latar supaya permintaan pertama tidak menunggu scan
         viewModelScope.launch { runCatching { index.snapshot() } }
@@ -310,6 +357,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun getUserName(): String = userName
     fun getInstallId(): String = installId
 
+    fun isGoogleSignInAvailable(): Boolean = GOOGLE_CLIENT_ID.isNotBlank()
+    fun getGoogleClientId(): String = GOOGLE_CLIENT_ID
+
+    private fun authClient() = AuthClient(
+        serverUrl = baseUrl.ifBlank { SERVER_BASE_URL },
+        installId = installId,
+        appVersion = APP_VERSION
+    )
+
+    /**
+     * Tukar ID token dari Google dengan sesi di server. Akun dibuat otomatis saat login pertama.
+     */
+    fun signInWithGoogle(idToken: String) {
+        if (_isSigningIn.value) return
+        _isSigningIn.value = true
+        _authError.value = null
+        viewModelScope.launch {
+            try {
+                val session = authClient().signInWithGoogle(idToken)
+                sessionToken = session.token
+                prefs.edit()
+                    .putString(KEY_SESSION_TOKEN, session.token)
+                    .putString(KEY_ACCOUNT_EMAIL, session.account.email)
+                    .putString(KEY_ACCOUNT_NAME, session.account.name)
+                    .apply()
+                _account.value = session.account
+                session.quota?.let { updateQuotaSnapshot(it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Google sign-in failed: ${e.message}", e)
+                _authError.value = when ((e as? AuthException)?.code) {
+                    "auth_not_configured" -> "Login Google belum diaktifkan di server."
+                    "invalid_token", "email_not_verified" -> "Google menolak login ini. Coba akun lain."
+                    null -> "Nggak bisa nyambung ke server. Cek koneksi, lalu coba lagi."
+                    else -> "Login gagal. Coba lagi sebentar lagi."
+                }
+            } finally {
+                _isSigningIn.value = false
+            }
+        }
+    }
+
+    fun onGoogleSignInFailed(message: String) {
+        _authError.value = message
+    }
+
+    fun clearAuthError() {
+        _authError.value = null
+    }
+
+    fun signOut() {
+        val token = sessionToken
+        clearLocalSession()
+        if (token.isNotBlank()) viewModelScope.launch { authClient().signOut(token) }
+    }
+
+    private fun clearLocalSession() {
+        sessionToken = ""
+        prefs.edit()
+            .remove(KEY_SESSION_TOKEN)
+            .remove(KEY_ACCOUNT_EMAIL)
+            .remove(KEY_ACCOUNT_NAME)
+            .apply()
+        _account.value = null
+    }
+
     fun savePremiumToken(token: String) {
         premiumToken = token.trim()
         prefs.edit()
@@ -328,6 +442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 provider = "", // server yang memilih model (DEFAULT_PROVIDER)
                 installId = installId,
                 premiumToken = premiumToken,
+                sessionToken = sessionToken,
                 turnId = turnId,
                 appVersion = APP_VERSION,
                 name = "Beresin MiMo"
@@ -379,6 +494,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
         // Add user message
         addUserMessage(userRequest)
+        if (sessionTitle.isBlank()) sessionTitle = userRequest.trim().take(MAX_TITLE_CHARS)
+        persistSession()
 
         // Clear suggestions while running
         clearSuggestions()
@@ -439,11 +556,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 _pendingActions.value = tools.getPendingActions()
 
+                // Sesi akun ditolak server: keluar lokal supaya chat berikutnya jalan lagi tanpa akun
+                if (!result.success && result.error.orEmpty().contains("invalid_session")) {
+                    clearLocalSession()
+                }
+
                 // Add agent response
-                addAgentMessage(result.finalResponse)
+                addAgentMessage(
+                    if (result.success) result.finalResponse
+                    else formatUserFacingError(result.error ?: result.finalResponse)
+                )
                 if (_pendingActions.value.isNotEmpty()) {
                     addAgentMessage("Ada ${_pendingActions.value.size} aksi file yang butuh konfirmasi lo dulu.")
                 }
+                persistSession()
 
                 // Show contextual suggestions after response
                 delay(300)
@@ -457,9 +583,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 _uiState.value = UiState.Ready
 
+            } catch (e: CancellationException) {
+                // Dibatalkan (Stop, chat baru, buka riwayat): jangan tulis pesan error ke chat
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Agent failed: ${e.message}", e)
                 addAgentMessage(formatUserFacingError(e.message ?: e.javaClass.simpleName))
+                persistSession()
                 _uiState.value = UiState.Ready
                 showDefaultSuggestions()
             }
@@ -527,13 +657,76 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Clear chat history and restart greeting.
      */
     fun clearChat() {
+        agentJob?.cancel()
+        agentJob = null
+        greetingJob?.cancel()
+        startNewSession()
         conversation.clear()
         _chatMessages.value = emptyList()
         _agentSteps.value = emptyList()
         _suggestions.value = emptyList()
-        viewModelScope.launch {
+        greetingJob = viewModelScope.launch {
             startGreeting()
         }
+    }
+
+    private fun startNewSession() {
+        sessionId = UUID.randomUUID().toString()
+        sessionTitle = ""
+        _currentSessionId.value = sessionId
+    }
+
+    /**
+     * Simpan percakapan aktif ke riwayat. Baru dipanggil setelah user mengirim permintaan,
+     * jadi sesi yang isinya cuma sapaan tidak ikut tersimpan.
+     */
+    private fun persistSession() {
+        val session = ChatSession(
+            id = sessionId,
+            title = sessionTitle,
+            updatedAt = System.currentTimeMillis(),
+            messages = _chatMessages.value,
+            conversation = conversation.toList()
+        )
+        viewModelScope.launch {
+            _chatSessions.value = withContext(historyDispatcher) {
+                runCatching { history.save(session) }
+                    .onFailure { Log.e(TAG, "Gagal menyimpan riwayat chat", it) }
+                history.list()
+            }
+        }
+    }
+
+    /**
+     * Buka lagi percakapan lama dari riwayat dan lanjutkan dari sana.
+     */
+    fun openChatSession(id: String) {
+        if (id == sessionId) return
+        agentJob?.cancel()
+        agentJob = null
+        greetingJob?.cancel()
+        viewModelScope.launch {
+            val session = withContext(historyDispatcher) { history.load(id) } ?: return@launch
+            sessionId = session.id
+            sessionTitle = session.title
+            _currentSessionId.value = sessionId
+            conversation.clear()
+            conversation.addAll(session.conversation)
+            _agentSteps.value = emptyList()
+            _chatMessages.value = session.messages
+            _uiState.value = UiState.Ready
+            showDefaultSuggestions()
+        }
+    }
+
+    fun deleteChatSession(id: String) {
+        viewModelScope.launch {
+            _chatSessions.value = withContext(historyDispatcher) {
+                history.delete(id)
+                history.list()
+            }
+        }
+        if (id == sessionId) clearChat()
     }
 
     // UI State definitions
@@ -577,6 +770,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "Kuota gratis hari ini habis. Upgrade premium buat lanjut unlimited."
             message.contains("429") || message.contains("rate_limited", ignoreCase = true) ->
                 "Kebanyakan request bentar ini. Tunggu sebentar, terus coba lagi."
+            message.contains("invalid_session", ignoreCase = true) ->
+                "Sesi login lo udah habis, jadi gw keluarin dulu. Masuk lagi lewat Pengaturan kalau mau pakai akun."
             message.contains("401") || message.contains("install id", ignoreCase = true) ->
                 "Sesi app belum valid. Tutup-buka app, lalu coba lagi."
             else -> "Error: $message"

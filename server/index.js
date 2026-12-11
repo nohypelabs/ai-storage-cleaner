@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
+const auth = require('./auth');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -57,6 +58,21 @@ const PREMIUM_TOKENS = new Set(
     .map(token => token.trim())
     .filter(Boolean)
 );
+
+// Login Google: client ID OAuth (tipe Web) yang jadi audience ID token dari app
+const GOOGLE_CLIENT_IDS = (process.env.GOOGLE_CLIENT_ID || '')
+  .split(',')
+  .map(id => id.trim())
+  .filter(Boolean);
+// Akun Google yang otomatis premium (email, pisah koma)
+const PREMIUM_EMAILS = new Set(
+  (process.env.PREMIUM_EMAILS || '')
+    .split(',')
+    .map(email => email.trim().toLowerCase())
+    .filter(Boolean)
+);
+const accounts = auth.createAccountStore(path.join(DATA_DIR, 'accounts.json'));
+const getGoogleKeys = auth.createGoogleKeyFetcher();
 
 const quotaStore = new Map();
 const rateStore = new Map();
@@ -148,13 +164,28 @@ function requireInstall(req, res, next) {
     });
   }
 
+  // Kalau app mengirim sesi akun, sesi itu harus sah; kuota lalu dihitung per akun, bukan per install
+  if (req.headers.authorization) {
+    const user = accounts.findUserByToken(auth.bearerToken(req));
+    if (!user) {
+      return res.status(401).json({
+        error: 'invalid_session',
+        message: 'Session expired or invalid. Sign in again.'
+      });
+    }
+    req.user = user;
+  }
+
   req.installId = installId;
+  req.quotaKey = req.user ? `user:${req.user.sub}` : installId;
   req.turnId = String(req.headers['x-beresin-turn-id'] || '').trim() || `turn-${Date.now()}`;
   req.isPremium = isPremiumRequest(req);
   next();
 }
 
 function isPremiumRequest(req) {
+  if (req.user && PREMIUM_EMAILS.has(req.user.email)) return true;
+
   const token = String(req.headers['x-beresin-premium-token'] || '').trim();
   if (!token) return false;
   if (PREMIUM_TOKENS.has(token)) return true;
@@ -191,7 +222,7 @@ function getQuotaRecord(installId, isPremium) {
 }
 
 function consumeQuota(req, res, next) {
-  const record = getQuotaRecord(req.installId, req.isPremium);
+  const record = getQuotaRecord(req.quotaKey, req.isPremium);
 
   if (!record.chargedTurns.has(req.turnId)) {
     if (record.used >= record.total) {
@@ -221,6 +252,64 @@ function buildQuota(record) {
 }
 
 loadQuotaStore();
+
+function publicUser(user) {
+  return { email: user.email, name: user.name, picture: user.picture };
+}
+
+/**
+ * Login / daftar dengan Google. App mengirim ID token dari Google Sign-In;
+ * akun dibuat otomatis saat login pertama.
+ */
+app.post('/api/auth/google', rateLimit, requireInstall, async (req, res) => {
+  if (GOOGLE_CLIENT_IDS.length === 0) {
+    return res.status(503).json({
+      error: 'auth_not_configured',
+      message: 'Google sign-in is not configured on this server'
+    });
+  }
+
+  try {
+    const profile = await auth.verifyGoogleIdToken(req.body?.idToken, {
+      clientIds: GOOGLE_CLIENT_IDS,
+      getKeys: getGoogleKeys
+    });
+    const { user, isNew } = accounts.upsertUser(profile);
+    const token = accounts.createSession(user.sub);
+    const isPremium = PREMIUM_EMAILS.has(user.email) || isPremiumRequest(req);
+
+    console.log(`${new Date().toISOString()} [auth] ${isNew ? 'signup' : 'login'} sub=${user.sub}`);
+    res.json({
+      token,
+      isNew,
+      user: publicUser(user),
+      quota: buildQuota(getQuotaRecord(`user:${user.sub}`, isPremium))
+    });
+  } catch (error) {
+    if (error instanceof auth.AuthError) {
+      const status = error.code === 'auth_unavailable' ? 503 : 401;
+      return res.status(status).json({ error: error.code, message: error.message });
+    }
+    console.error('[auth] Google sign-in failed:', error.message);
+    res.status(500).json({ error: 'auth_failed', message: 'Sign-in failed' });
+  }
+});
+
+/** Profil dan kuota akun yang sedang login. */
+app.get('/api/auth/me', rateLimit, requireInstall, (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'not_signed_in', message: 'Not signed in' });
+  }
+  res.json({
+    user: publicUser(req.user),
+    quota: buildQuota(getQuotaRecord(req.quotaKey, req.isPremium))
+  });
+});
+
+app.post('/api/auth/logout', rateLimit, (req, res) => {
+  accounts.revokeSession(auth.bearerToken(req));
+  res.json({ ok: true });
+});
 
 /**
  * Health check endpoint

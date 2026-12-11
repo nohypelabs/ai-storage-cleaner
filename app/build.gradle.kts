@@ -19,6 +19,11 @@ android {
         val serverUrl = (project.findProperty("beresin.serverUrl") as String?) ?: "http://10.0.2.2:3000"
         buildConfigField("String", "SERVER_BASE_URL", "\"$serverUrl\"")
 
+        // Client ID OAuth tipe Web untuk login Google (sama dengan GOOGLE_CLIENT_ID di server).
+        // Kosong = tombol login Google mati. Isi lewat gradle.properties atau -Pberesin.googleClientId=...
+        val googleClientId = (project.findProperty("beresin.googleClientId") as String?) ?: ""
+        buildConfigField("String", "GOOGLE_CLIENT_ID", "\"$googleClientId\"")
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -102,6 +107,11 @@ dependencies {
 
     // Google Play Billing (Premium subscription)
     implementation("com.android.billingclient:billing:9.0.0")
+
+    // Login Google (Credential Manager)
+    implementation("androidx.credentials:credentials:1.3.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.3.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.1.1")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
