@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ikon kecil notifikasi: bintang logo tanpa ruang kosong ikon adaptif -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="60"
+    android:viewportHeight="60">
+    <group
+        android:translateX="-24.5"
+        android:translateY="-25">
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M51,36 C53,49 60,56 73,58 C60,60 53,67 51,80 C49,67 42,60 29,58 C42,56 49,49 51,36 Z" />
+        <path
+            android:fillColor="#FFFFFF"
+            android:pathData="M70,30 C71,36 74,39 80,40 C74,41 71,44 70,50 C69,44 66,41 60,40 C66,39 69,36 70,30 Z" />
+    </group>
+</vector>
