@@ -197,6 +197,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // Snapshot index untuk tab Ringkasan dan File; null selama belum pernah terbaca
     private val _storage = MutableStateFlow<IndexSnapshot?>(null)
     val storage: StateFlow<IndexSnapshot?> = _storage
+    val scanProgress: StateFlow<com.aicleaner.index.ScanProgress> = index.progress
     private var storageJob: Job? = null
 
     private var setupJob: Job? = null

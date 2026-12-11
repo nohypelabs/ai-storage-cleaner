@@ -7,6 +7,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -30,6 +32,9 @@ data class IndexedFile(
     val mtime: Long,
     val category: FileCategory
 )
+
+/** Sampai mana penelusuran berjalan: jumlah file yang sudah dicatat dan folder teratas yang sedang dibaca. */
+data class ScanProgress(val files: Int = 0, val folder: String = "")
 
 data class FolderStat(val path: String, val size: Long, val fileCount: Int)
 
@@ -63,7 +68,13 @@ class StorageIndex(
 ) {
     companion object {
         private const val PERF_TAG = "AgentPerf"
+        private const val PROGRESS_STEP = 200
     }
+
+    private val _progress = MutableStateFlow(ScanProgress())
+
+    /** Kemajuan penelusuran yang sedang berjalan, untuk ditampilkan selagi layar menunggu. */
+    val progress: StateFlow<ScanProgress> = _progress
 
     private val mutex = Mutex()
     @Volatile private var current: IndexSnapshot? = null
@@ -132,6 +143,8 @@ class StorageIndex(
         val files = ArrayList<IndexedFile>()
         val dirs = ArrayList<String>()
         var unreadable = 0
+        var folder = ""
+        _progress.value = ScanProgress()
 
         fun display(p: Path): String {
             val rel = rootPath.relativize(p).toString()
@@ -144,6 +157,10 @@ class StorageIndex(
                 override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
                     if (dir in skip) return FileVisitResult.SKIP_SUBTREE
                     dirs.add(display(dir))
+                    if (dir.parent == rootPath) {
+                        folder = dir.fileName.toString()
+                        _progress.value = ScanProgress(files.size, folder)
+                    }
                     return FileVisitResult.CONTINUE
                 }
 
@@ -162,6 +179,7 @@ class StorageIndex(
                                 category = FileCategory.fromExtension(ext)
                             )
                         )
+                        if (files.size % PROGRESS_STEP == 0) _progress.value = ScanProgress(files.size, folder)
                     }
                     return FileVisitResult.CONTINUE
                 }
