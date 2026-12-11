@@ -2,7 +2,10 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -24,8 +27,24 @@ const MIMO_CONFIG = {
   model: process.env.MIMO_MODEL || 'MiMo-2.5-Pro',
 };
 
-// Default provider
+// DeepSeek configuration (OpenAI format)
+const DEEPSEEK_CONFIG = {
+  baseUrl: process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com',
+  model: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
+};
+
+// Claude lewat CLI Claude Code yang login di mesin ini (langganan, tanpa API key).
+// Hanya untuk pemakaian pribadi di mesin sendiri.
+const CLAUDE_CLI_CONFIG = {
+  enabled: process.env.CLAUDE_CLI_ENABLED === 'true',
+  bin: process.env.CLAUDE_CLI_BIN || 'claude',
+  model: process.env.CLAUDE_CLI_MODEL || 'sonnet',
+  timeoutMs: Number(process.env.CLAUDE_CLI_TIMEOUT_MS || 120_000),
+};
+
+// Default provider, plus optional fallback when the default one errors
 const DEFAULT_PROVIDER = process.env.DEFAULT_PROVIDER || 'openai';
+const FALLBACK_PROVIDER = process.env.FALLBACK_PROVIDER || '';
 const FREE_DAILY_QUOTA = Number(process.env.FREE_DAILY_QUOTA || 20);
 const PREMIUM_DAILY_QUOTA = Number(process.env.PREMIUM_DAILY_QUOTA || 1000);
 const RATE_LIMIT_WINDOW_MS = Number(process.env.RATE_LIMIT_WINDOW_MS || 60_000);
@@ -234,7 +253,14 @@ app.get('/api/providers', (req, res) => {
     providers.push({
       id: 'deepseek',
       name: 'DeepSeek',
-      model: 'deepseek-chat'
+      model: DEEPSEEK_CONFIG.model
+    });
+  }
+  if (CLAUDE_CLI_CONFIG.enabled) {
+    providers.push({
+      id: 'claude-cli',
+      name: 'Claude (CLI)',
+      model: CLAUDE_CLI_CONFIG.model
     });
   }
 
@@ -300,45 +326,131 @@ app.post('/v1/chat/completions', rateLimit, requireInstall, consumeQuota, async 
 /**
  * Chat completion endpoint (proxies to AI providers)
  */
+// Satu baris per kejadian, dengan jam, supaya permintaan lambat bisa dicocokkan dengan log app
+function logChat(id, event, fields = {}) {
+  const extra = Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(' ');
+  console.log(`${new Date().toISOString()} [chat ${id}] ${event} ${extra}`.trimEnd());
+}
+
+let chatSeq = 0;
+
 app.post('/api/chat', rateLimit, requireInstall, consumeQuota, async (req, res) => {
+  const chatId = ++chatSeq;
+  const startedAt = Date.now();
+  let providerMs = 0;
+  // Klien memutus sambungan sebelum jawaban terkirim = masalah di jalur HP <-> server
+  res.on('close', () => {
+    if (!res.writableFinished) {
+      logChat(chatId, 'client_disconnected', { after_ms: Date.now() - startedAt });
+    }
+  });
+
   try {
     const { provider, messages, tools, systemPrompt, maxTokens = 4096 } = req.body;
+    logChat(chatId, 'start', {
+      messages: Array.isArray(messages) ? messages.length : 0,
+      prompt_chars: (systemPrompt || '').length,
+    });
 
-    const selectedProvider = provider || DEFAULT_PROVIDER;
-    const apiKey = API_KEYS[selectedProvider];
+    let selectedProvider = provider || DEFAULT_PROVIDER;
+    if (!provider && !isProviderConfigured(selectedProvider) && isProviderConfigured(FALLBACK_PROVIDER)) {
+      selectedProvider = FALLBACK_PROVIDER;
+    }
 
-    if (!apiKey) {
+    if (!(selectedProvider in PROVIDER_CALLS)) {
+      return res.status(400).json({ error: `Unknown provider: ${selectedProvider}` });
+    }
+    if (!isProviderConfigured(selectedProvider)) {
       return res.status(400).json({
         error: `Provider '${selectedProvider}' not configured on server`
       });
     }
 
     let response;
+    let usedProvider = selectedProvider;
 
-    switch (selectedProvider) {
-      case 'openai':
-        response = await callOpenAI(apiKey, messages, tools, systemPrompt, maxTokens);
-        break;
-      case 'claude':
-        response = await callClaude(apiKey, messages, tools, systemPrompt, maxTokens);
-        break;
-      case 'deepseek':
-        response = await callDeepSeek(apiKey, messages, tools, systemPrompt, maxTokens);
-        break;
-      default:
-        return res.status(400).json({ error: `Unknown provider: ${selectedProvider}` });
+    const providerStartedAt = Date.now();
+    try {
+      response = await callProvider(selectedProvider, messages, tools, systemPrompt, maxTokens);
+    } catch (error) {
+      logChat(chatId, 'provider_failed', {
+        provider: selectedProvider,
+        ms: Date.now() - providerStartedAt,
+        error: JSON.stringify(error.message),
+      });
+      const fallback = FALLBACK_PROVIDER;
+      if (!fallback || fallback === selectedProvider || !isProviderConfigured(fallback)) {
+        throw error;
+      }
+      console.warn(`Provider '${selectedProvider}' failed (${error.message}), falling back to '${fallback}'`);
+      usedProvider = fallback;
+      response = await callProvider(fallback, messages, tools, systemPrompt, maxTokens);
     }
+
+    providerMs = Date.now() - providerStartedAt;
 
     res.json({
       ...response,
+      provider: usedProvider,
       quota: buildQuota(req.quota)
+    });
+    logChat(chatId, 'done', {
+      provider: usedProvider,
+      provider_ms: providerMs,
+      total_ms: Date.now() - startedAt,
+      tool_calls: (response.toolCalls || []).length,
+      text_chars: (response.text || '').length,
     });
 
   } catch (error) {
+    logChat(chatId, 'error', { total_ms: Date.now() - startedAt, error: JSON.stringify(error.message) });
     console.error('Chat error:', error.message);
     res.status(500).json({ error: error.message });
   }
 });
+
+const PROVIDER_CALLS = {
+  openai: (...args) => callOpenAI(API_KEYS.openai, ...args),
+  claude: (...args) => callClaude(API_KEYS.claude, ...args),
+  deepseek: (...args) => callDeepSeek(API_KEYS.deepseek, ...args),
+  'claude-cli': (...args) => callClaudeCli(...args),
+};
+
+function isProviderConfigured(provider) {
+  if (!provider) return false;
+  if (provider === 'claude-cli') return CLAUDE_CLI_CONFIG.enabled;
+  return Boolean(API_KEYS[provider]);
+}
+
+function callProvider(provider, messages, tools, systemPrompt, maxTokens) {
+  return PROVIDER_CALLS[provider](messages, tools, systemPrompt, maxTokens);
+}
+
+/**
+ * Convert the app's unified messages (toolCalls / toolCallId) to OpenAI format.
+ */
+function toOpenAIMessages(messages) {
+  return messages.map(msg => {
+    if (msg.role === 'tool') {
+      return { role: 'tool', tool_call_id: msg.toolCallId, content: msg.content || '' };
+    }
+    if (msg.role === 'assistant' && Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0) {
+      return {
+        role: 'assistant',
+        content: msg.content || '',
+        tool_calls: msg.toolCalls.map(call => ({
+          id: call.id,
+          type: 'function',
+          function: {
+            name: call.name,
+            arguments: JSON.stringify(call.arguments || {})
+          }
+        }))
+      };
+    }
+    return { role: msg.role, content: msg.content || '' };
+  });
+}
 
 /**
  * Call OpenAI-compatible API (OpenAI, MiMo, etc.)
@@ -361,7 +473,7 @@ async function callOpenAI(apiKey, messages, tools, systemPrompt, maxTokens) {
   }
 
   // Add conversation messages
-  body.messages.push(...messages);
+  body.messages.push(...toOpenAIMessages(messages));
 
   // Add tools if provided
   if (tools && tools.length > 0) {
@@ -476,7 +588,7 @@ async function callClaude(apiKey, messages, tools, systemPrompt, maxTokens) {
  */
 async function callDeepSeek(apiKey, messages, tools, systemPrompt, maxTokens) {
   const body = {
-    model: 'deepseek-chat',
+    model: DEEPSEEK_CONFIG.model,
     max_tokens: maxTokens,
     temperature: 0.3,
     messages: []
@@ -486,7 +598,7 @@ async function callDeepSeek(apiKey, messages, tools, systemPrompt, maxTokens) {
     body.messages.push({ role: 'system', content: systemPrompt });
   }
 
-  body.messages.push(...messages);
+  body.messages.push(...toOpenAIMessages(messages));
 
   if (tools && tools.length > 0) {
     body.tools = tools.map(tool => ({
@@ -500,7 +612,7 @@ async function callDeepSeek(apiKey, messages, tools, systemPrompt, maxTokens) {
     body.tool_choice = 'auto';
   }
 
-  const response = await fetch('https://api.deepseek.com/v1/chat/completions', {
+  const response = await fetch(`${DEEPSEEK_CONFIG.baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
       'Authorization': `Bearer ${apiKey}`,
@@ -516,6 +628,126 @@ async function callDeepSeek(apiKey, messages, tools, systemPrompt, maxTokens) {
 
   const data = await response.json();
   return parseOpenAIResponse(data); // Same format as OpenAI
+}
+
+/**
+ * Call Claude through the locally logged-in Claude Code CLI (no API key).
+ * The CLI gets no tools of its own: it only answers with JSON saying which of
+ * the app's tools to call, and the app runs them on the phone.
+ */
+async function callClaudeCli(messages, tools, systemPrompt) {
+  const toolList = (tools || []).map(tool =>
+    `- ${tool.name}: ${tool.description}\n  parameters (JSON Schema): ${JSON.stringify(tool.parameters)}`
+  ).join('\n');
+
+  const system = [
+    systemPrompt || '',
+    'TOOL PROTOCOL:',
+    'You cannot touch the device yourself. Reply with a JSON object {"text", "toolCalls"}.',
+    'To use tools, list them in toolCalls as {"name", "arguments"}; their results come back in the next turn as TOOL_RESULT.',
+    'When you are done, or need to ask the user something, return an empty toolCalls array and put the message in text.',
+    'Only these tools exist:',
+    toolList || '(none)'
+  ].join('\n');
+
+  const transcript = messages.map(msg => {
+    if (msg.role === 'tool') {
+      return `TOOL_RESULT (${msg.toolCallId}):\n${msg.content || ''}`;
+    }
+    if (msg.role === 'assistant') {
+      const calls = (msg.toolCalls || [])
+        .map(call => `TOOL_CALL (${call.id}): ${call.name} ${JSON.stringify(call.arguments || {})}`)
+        .join('\n');
+      return `ASSISTANT:\n${[msg.content, calls].filter(Boolean).join('\n')}`;
+    }
+    return `USER:\n${msg.content || ''}`;
+  }).join('\n\n');
+
+  const schema = {
+    type: 'object',
+    properties: {
+      text: { type: 'string' },
+      toolCalls: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            name: { type: 'string' },
+            arguments: { type: 'object' }
+          },
+          required: ['name', 'arguments']
+        }
+      }
+    },
+    required: ['text', 'toolCalls']
+  };
+
+  const stdout = await runClaudeCli([
+    '-p',
+    '--model', CLAUDE_CLI_CONFIG.model,
+    '--output-format', 'json',
+    '--json-schema', JSON.stringify(schema),
+    '--system-prompt', system,
+    '--tools', '',
+    '--strict-mcp-config',
+    '--no-session-persistence',
+    '--setting-sources', ''
+  ], transcript);
+
+  let data;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    throw new Error(`Claude CLI returned non-JSON output: ${stdout.slice(0, 200)}`);
+  }
+  if (data.is_error || !data.structured_output) {
+    throw new Error(`Claude CLI error: ${String(data.result || data.subtype || 'no structured output').slice(0, 300)}`);
+  }
+
+  const output = data.structured_output;
+  return {
+    text: output.text || '',
+    toolCalls: (output.toolCalls || []).map(call => ({
+      id: `call_${crypto.randomUUID()}`,
+      name: call.name,
+      arguments: call.arguments || {}
+    })),
+    usage: data.usage ? {
+      inputTokens: data.usage.input_tokens || 0,
+      outputTokens: data.usage.output_tokens || 0,
+      totalTokens: (data.usage.input_tokens || 0) + (data.usage.output_tokens || 0)
+    } : null
+  };
+}
+
+function runClaudeCli(args, input) {
+  return new Promise((resolve, reject) => {
+    // Run outside the repo so no project CLAUDE.md or settings leak into the answer.
+    const child = spawn(CLAUDE_CLI_CONFIG.bin, args, { cwd: os.tmpdir() });
+    let stdout = '';
+    let stderr = '';
+
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('Claude CLI timed out'));
+    }, CLAUDE_CLI_CONFIG.timeoutMs);
+
+    child.stdout.on('data', chunk => { stdout += chunk; });
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', error => {
+      clearTimeout(timer);
+      reject(new Error(`Claude CLI could not start: ${error.message}`));
+    });
+    child.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0 && !stdout) {
+        return reject(new Error(`Claude CLI exited with ${code}: ${stderr.slice(0, 300)}`));
+      }
+      resolve(stdout);
+    });
+
+    child.stdin.end(input);
+  });
 }
 
 /**
@@ -603,10 +835,12 @@ app.listen(PORT, () => {
   const configured = [];
   if (API_KEYS.openai) configured.push(MIMO_CONFIG.baseUrl ? 'MiMo' : 'OpenAI');
   if (API_KEYS.claude) configured.push('Claude');
-  if (API_KEYS.deepseek) configured.push('DeepSeek');
+  if (API_KEYS.deepseek) configured.push(`DeepSeek (${DEEPSEEK_CONFIG.model})`);
+  if (CLAUDE_CLI_CONFIG.enabled) configured.push(`Claude CLI (${CLAUDE_CLI_CONFIG.model})`);
 
   if (configured.length > 0) {
     console.log(`\n✅ Configured providers: ${configured.join(', ')}`);
+    console.log(`   Default: ${DEFAULT_PROVIDER}${FALLBACK_PROVIDER ? `, fallback: ${FALLBACK_PROVIDER}` : ''}`);
   } else {
     console.log(`\n⚠️  No API keys configured. Add to .env file.`);
   }

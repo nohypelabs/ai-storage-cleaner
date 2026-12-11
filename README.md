@@ -83,14 +83,35 @@ npm start
 
 ## 🚀 Build
 
-1. Buka project di Android Studio
-2. Sync Gradle
-3. Build & Run
+### Server (proxy AI)
+
+```bash
+cd server
+cp .env.example .env   # isi DEEPSEEK_API_KEY
+pnpm install
+pnpm start
+```
+
+Provider diatur di `.env`: `DEFAULT_PROVIDER` (utama) dan `FALLBACK_PROVIDER` (cadangan kalau
+yang utama error atau belum punya key). `claude-cli` memakai Claude Code yang sudah login di
+mesin server, tanpa API key, khusus pemakaian pribadi.
+
+### App
+
+```bash
+./gradlew assembleDebug   # APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+Alamat server dibaca dari `beresin.serverUrl` di `gradle.properties`
+(override: `./gradlew assembleDebug -Pberesin.serverUrl=http://host:3000`).
+Build debug mengizinkan HTTP polos; build release butuh server HTTPS.
+
+Build di Termux (ARM64): `bash scripts/termux-setup.sh` dulu, sekali saja.
 
 **Requirements:**
-- Android Studio Ladybug+
+- JDK 17
 - Android SDK 35
-- NDK (untuk native shell engine)
+- NDK + CMake 3.22.1+ (untuk native shell engine; di-download otomatis oleh Gradle)
 
 ## 📱 How It Works
 
