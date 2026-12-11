@@ -52,7 +52,7 @@ data class Nudge(
     val followUps: List<String>
 )
 
-/** Pengingat terakhir yang sudah dikirim. */
+/** Pengingat terakhir yang sudah dikirim untuk satu topik. */
 data class LastNudge(val topic: NudgeTopic, val amount: Long)
 
 object ProactiveCheck {
@@ -67,11 +67,12 @@ object ProactiveCheck {
 
     /**
      * Pilih satu hal yang paling layak diingatkan, atau null kalau penyimpanan baik-baik saja atau
-     * hal yang sama baru saja diingatkan dan belum bertambah parah.
+     * semua yang melewati ambang sudah pernah diingatkan ([sent]) dan belum bertambah parah.
      */
-    fun pick(facts: StorageFacts, last: LastNudge? = null): Nudge? =
+    fun pick(facts: StorageFacts, sent: List<LastNudge> = emptyList()): Nudge? =
         candidates(facts).firstOrNull { nudge ->
-            last == null || nudge.topic != last.topic || worsened(nudge, last)
+            val last = sent.firstOrNull { it.topic == nudge.topic }
+            last == null || worsened(nudge, last)
         }
 
     private fun worsened(nudge: Nudge, last: LastNudge): Boolean =

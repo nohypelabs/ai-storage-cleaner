@@ -21,7 +21,12 @@ import com.aicleaner.BuildConfig
 import com.aicleaner.ai.provider.ChatRequest
 import com.aicleaner.ai.provider.Message
 import com.aicleaner.ai.provider.ProviderConfig
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.UUID
@@ -47,9 +52,12 @@ class NudgeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         private const val SCAN_SOFT_MS = 5_000L
         private const val SCAN_HARD_MS = 6_500L
 
-        /** Model hanya dipanggil di giliran yang masih segar, dan harus selesai dalam waktu ini. */
+        /** Model hanya dipanggil di giliran yang masih segar, dan ditunggu paling lama segini. */
         private const val MODEL_FRESH_MS = 1_500L
-        private const val MODEL_TIMEOUT_MS = 7_000L
+        private const val MODEL_WAIT_MS = 7_000L
+
+        /** Hidup selama proses, bukan selama satu giliran pekerja. */
+        private val modelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** Penelusuran setengah jalan yang lebih tua dari ini dibuang dan diulang dari awal. */
         private const val SCAN_MAX_AGE_MS = 3 * 60 * 60 * 1000L
@@ -91,30 +99,50 @@ class NudgeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                 hardStop = { isStopped || System.currentTimeMillis() - runStarted >= SCAN_HARD_MS }
             )
             scanFile.writeText(scan.toJson())
-            Log.i(TAG, "scan files=${scan.files} done=${scan.done} ms=${System.currentTimeMillis() - runStarted}")
+            Log.i(
+                TAG,
+                "scan files=${scan.files} done=${scan.done} skipped=${scan.skippedDirs} " +
+                    "ms=${System.currentTimeMillis() - runStarted}"
+            )
             if (!scan.done) return Result.retry()
         }
 
         val facts = scan.facts(root.totalSpace, root.usableSpace) ?: return finish(scanFile)
-        val nudge = ProactiveCheck.pick(facts, if (forced) null else store.last())
+        val nudge = ProactiveCheck.pick(facts, if (forced) emptyList() else store.sent())
         if (nudge == null) {
             Log.i(TAG, "nothing worth a reminder")
             return finish(scanFile)
         }
 
         var written: String? = null
+        var call: Deferred<String?>? = null
         if (scan.modelAttempts == 0) {
             // Giliran ini sudah terpakai menelusuri: kalimat dari model disusun di giliran berikutnya
             if (System.currentTimeMillis() - runStarted > MODEL_FRESH_MS) return Result.retry()
             // Dicatat dulu: kalau giliran ini dihentikan di tengah panggilan, giliran berikutnya pakai template
             scan.modelAttempts = 1
             scanFile.writeText(scan.toJson())
-            written = composeWithModel(prefs, facts, nudge)
+            call = composeWithModel(prefs, facts, nudge)
+            written = call?.let { withTimeoutOrNull(MODEL_WAIT_MS) { it.await() } }
         }
         val text = written ?: nudge.text
-        store.savePending(nudge, text, System.currentTimeMillis())
+        val createdAt = System.currentTimeMillis()
+        store.savePending(nudge, text, createdAt)
         val notified = NudgeNotifier.show(context, nudge.title, text)
         Log.i(TAG, "reminder topic=${nudge.topic.key} model=${written != null} notified=$notified")
+
+        if (written == null && call != null) {
+            // Model belum selesai: pengingat sudah terkirim dengan template. Kalau jawabannya datang
+            // selagi proses masih hidup dan pengingatnya belum dibaca, kalimatnya diganti diam-diam.
+            val late = call
+            modelScope.launch {
+                val lateText = late.await() ?: return@launch
+                if (store.replacePendingText(createdAt, lateText)) {
+                    NudgeNotifier.show(context, nudge.title, lateText, quiet = true)
+                    Log.i(TAG, "reminder text replaced by late model reply")
+                }
+            }
+        }
         return finish(scanFile)
     }
 
@@ -123,16 +151,19 @@ class NudgeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         return Result.success()
     }
 
-    /** Satu panggilan tanpa tool. Gagal atau jawabannya aneh: null, template yang dipakai. */
-    private suspend fun composeWithModel(
+    /**
+     * Satu panggilan tanpa tool, berjalan lepas dari pekerja karena HTTP-nya memblokir. Hasilnya null
+     * kalau gagal atau jawabannya aneh; saat itu template yang dipakai.
+     */
+    private fun composeWithModel(
         prefs: android.content.SharedPreferences,
         facts: StorageFacts,
         nudge: Nudge
-    ): String? {
+    ): Deferred<String?>? {
         val config = ProviderConfig.fromPrefs(prefs, BuildConfig.SERVER_BASE_URL, BuildConfig.VERSION_NAME)
         if (!config.usable || (config.providerType == "mimo" && config.installId.isBlank())) return null
-        return try {
-            withTimeoutOrNull(MODEL_TIMEOUT_MS) {
+        return modelScope.async {
+            runCatching {
                 val response = config.create(UUID.randomUUID().toString()).chat(
                     ChatRequest(
                         messages = listOf(
@@ -145,12 +176,7 @@ class NudgeWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
                     )
                 )
                 ProactiveCheck.acceptModelText(response.text)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "model failed, using template: ${e.message}")
-            null
+            }.onFailure { Log.w(TAG, "model failed, using template: ${it.message}") }.getOrNull()
         }
     }
 

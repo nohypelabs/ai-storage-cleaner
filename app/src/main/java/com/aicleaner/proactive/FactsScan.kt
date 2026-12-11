@@ -122,8 +122,8 @@ class FactsScan private constructor(
 
     /**
      * Lanjutkan penelusuran. Berhenti di antara folder begitu [softStop] true. Folder yang sedang dibaca
-     * saat [hardStop] true dibatalkan dan diulang di giliran berikutnya; folder yang dua kali tidak
-     * selesai dilewati supaya penelusuran tetap tuntas.
+     * saat [hardStop] true dibatalkan dan diulang paling awal di giliran berikutnya, saat jatah waktunya
+     * masih utuh; folder yang dua kali tidak selesai dilewati supaya penelusuran tetap tuntas.
      */
     fun step(softStop: () -> Boolean, hardStop: () -> Boolean = { false }) {
         while (pending.isNotEmpty() && !softStop()) {
@@ -143,7 +143,7 @@ class FactsScan private constructor(
                     acc.skippedDirs++
                 } else {
                     attempts[dir] = tried
-                    pending.addLast(dir)
+                    pending.addFirst(dir)
                 }
                 return
             }

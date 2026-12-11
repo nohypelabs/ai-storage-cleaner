@@ -65,22 +65,31 @@ class ProactiveCheckTest {
     @Test
     fun `same topic is not repeated until it grows`() {
         val last = LastNudge(NudgeTopic.JUNK, 300 * mb)
-        assertNull(ProactiveCheck.pick(facts(junk = 320 * mb), last))
-        assertEquals(NudgeTopic.JUNK, ProactiveCheck.pick(facts(junk = 400 * mb), last)?.topic)
+        assertNull(ProactiveCheck.pick(facts(junk = 320 * mb), listOf(last)))
+        assertEquals(NudgeTopic.JUNK, ProactiveCheck.pick(facts(junk = 400 * mb), listOf(last))?.topic)
     }
 
     @Test
     fun `after a nudge the next topic gets its turn`() {
         val last = LastNudge(NudgeTopic.DUPLICATES, 2 * gb)
-        val nudge = ProactiveCheck.pick(facts(junk = 300 * mb, duplicates = 2 * gb), last)
+        val nudge = ProactiveCheck.pick(facts(junk = 300 * mb, duplicates = 2 * gb), listOf(last))
         assertEquals(NudgeTopic.JUNK, nudge?.topic)
+    }
+
+    @Test
+    fun `topics already sent do not take turns forever`() {
+        val now = facts(junk = 300 * mb, large = 2 * gb)
+        val sent = listOf(LastNudge(NudgeTopic.LARGE_FILES, 2 * gb), LastNudge(NudgeTopic.JUNK, 300 * mb))
+        assertNull(ProactiveCheck.pick(now, sent))
+        // Baru muncul lagi setelah salah satunya membesar
+        assertEquals(NudgeTopic.JUNK, ProactiveCheck.pick(facts(junk = 400 * mb, large = 2 * gb), sent)?.topic)
     }
 
     @Test
     fun `low space repeats only when free space shrinks further`() {
         val last = LastNudge(NudgeTopic.LOW_SPACE, 10 * gb)
-        assertNull(ProactiveCheck.pick(facts(free = 9 * gb), last))
-        assertEquals(NudgeTopic.LOW_SPACE, ProactiveCheck.pick(facts(free = 8 * gb), last)?.topic)
+        assertNull(ProactiveCheck.pick(facts(free = 9 * gb), listOf(last)))
+        assertEquals(NudgeTopic.LOW_SPACE, ProactiveCheck.pick(facts(free = 8 * gb), listOf(last))?.topic)
     }
 
     @Test

@@ -25,7 +25,7 @@ object NudgeNotifier {
     }
 
     /** @return false kalau izin notifikasi belum ada; pengingatnya tetap muncul saat app dibuka. */
-    fun show(context: Context, title: String, text: String): Boolean {
+    fun show(context: Context, title: String, text: String, quiet: Boolean = false): Boolean {
         if (!canNotify(context)) return false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -44,6 +44,8 @@ object NudgeNotifier {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(tap)
             .setAutoCancel(true)
+            // quiet: memperbarui isi pengingat yang sama tanpa bunyi atau getar lagi
+            .setOnlyAlertOnce(quiet)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
         return try {
