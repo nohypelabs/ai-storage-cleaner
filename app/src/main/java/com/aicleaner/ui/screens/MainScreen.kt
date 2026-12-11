@@ -33,6 +33,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -115,24 +117,15 @@ fun MainScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
-        Column(
+        // Header mengambang di atas konten: chat menggulir lewat di bawahnya sampai ke balik status bar.
+        val statusBarHeight = padding.calculateTopPadding()
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .padding(bottom = padding.calculateBottomPadding())
                 .consumeWindowInsets(padding)
         ) {
-            BeresinHeader(
-                isPremium = isPremium,
-                quotaRemaining = quotaRemaining,
-                quotaTotal = quotaTotal,
-                isAgentRunning = isAgentRunning,
-                hasMessages = chatMessages.isNotEmpty(),
-                onPremiumClick = { showPremiumDialog = true },
-                onClearChat = { viewModel.clearChat() },
-                onSettingsClick = { showSettingsDialog = true }
-            )
-
-            Box(modifier = Modifier.weight(1f)) {
+            Box(modifier = Modifier.fillMaxSize()) {
                 when {
                     !hasStoragePermission -> PermissionScreen(onRequestPermission)
                     else -> {
@@ -157,13 +150,27 @@ fun MainScreen(
                                     onCancelAction = { viewModel.cancelPendingAction(it) },
                                     onUpgrade = { showPremiumDialog = true },
                                     isAgentRunning = isAgentRunning,
-                                    onCancel = { viewModel.cancelAgent() }
+                                    onCancel = { viewModel.cancelAgent() },
+                                    topInset = statusBarHeight + HeaderHeight
                                 )
                             }
                         }
                     }
                 }
             }
+
+            BeresinHeader(
+                isPremium = isPremium,
+                quotaRemaining = quotaRemaining,
+                quotaTotal = quotaTotal,
+                isAgentRunning = isAgentRunning,
+                hasMessages = chatMessages.isNotEmpty(),
+                onPremiumClick = { showPremiumDialog = true },
+                onClearChat = { viewModel.clearChat() },
+                onSettingsClick = { showSettingsDialog = true },
+                statusBarHeight = statusBarHeight,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 
@@ -195,6 +202,8 @@ fun MainScreen(
     }
 }
 
+private val HeaderHeight = 64.dp
+
 @Composable
 fun BeresinHeader(
     isPremium: Boolean,
@@ -204,65 +213,106 @@ fun BeresinHeader(
     hasMessages: Boolean,
     onPremiumClick: () -> Unit,
     onClearChat: () -> Unit,
-    onSettingsClick: () -> Unit
+    onSettingsClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    statusBarHeight: Dp = 0.dp
 ) {
+    val background = MaterialTheme.colorScheme.background
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            // Kabut tipis supaya teks chat yang lewat di bawah tombol memudar, bukan terpotong
+            .background(
+                Brush.verticalGradient(
+                    0f to background,
+                    0.45f to background.copy(alpha = 0.82f),
+                    1f to background.copy(alpha = 0f)
+                )
+            )
+            .padding(top = statusBarHeight)
+            .height(HeaderHeight + 14.dp)
+            .padding(horizontal = 16.dp)
     ) {
-        HeaderIconButton(
-            icon = Icons.Outlined.Tune,
-            contentDescription = "Settings",
-            onClick = onSettingsClick,
-            modifier = Modifier.align(Alignment.CenterStart)
-        )
-
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(HeaderHeight)
         ) {
-            Text(
-                "Beresin",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusPill(
-                    text = if (isAgentRunning) "Running" else "Ready",
-                    color = if (isAgentRunning) Clay else AccentGreen
-                )
-                Text(
-                    "  ·  " + if (isPremium) "Premium active" else "$quotaRemaining/$quotaTotal chats today",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.align(Alignment.CenterEnd),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            AnimatedVisibility(
-                visible = hasMessages,
-                enter = fadeIn(softSpring()) + scaleIn(snappySpring(), initialScale = 0.6f),
-                exit = fadeOut(softSpring()) + scaleOut(softSpring(), targetScale = 0.6f)
-            ) {
-                HeaderIconButton(
-                    icon = Icons.Outlined.Refresh,
-                    contentDescription = "New chat",
-                    onClick = onClearChat
-                )
-            }
             HeaderIconButton(
-                icon = Icons.Outlined.WorkspacePremium,
-                selected = isPremium,
-                contentDescription = "Premium",
-                onClick = onPremiumClick
+                icon = Icons.Outlined.Tune,
+                contentDescription = "Settings",
+                onClick = onSettingsClick,
+                modifier = Modifier.align(Alignment.CenterStart)
             )
+
+            // Judul mengambang
+            Surface(
+                modifier = Modifier.align(Alignment.Center),
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 3.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .padding(horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        "Beresin",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        StatusPill(
+                            text = if (isAgentRunning) "Running" else "Ready",
+                            color = if (isAgentRunning) Clay else AccentGreen
+                        )
+                        Text(
+                            " · " + if (isPremium) "Premium" else "$quotaRemaining/$quotaTotal",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Dua tombol kanan dalam satu kapsul mengambang
+            Surface(
+                modifier = Modifier.align(Alignment.CenterEnd),
+                shape = PillShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = 3.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .animateContentSize(softSpring())
+                        .padding(horizontal = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AnimatedVisibility(
+                        visible = hasMessages,
+                        enter = fadeIn(softSpring()) + scaleIn(snappySpring(), initialScale = 0.6f),
+                        exit = fadeOut(softSpring()) + scaleOut(softSpring(), targetScale = 0.6f)
+                    ) {
+                        HeaderIconButton(
+                            icon = Icons.Outlined.Refresh,
+                            contentDescription = "New chat",
+                            floating = false,
+                            onClick = onClearChat
+                        )
+                    }
+                    HeaderIconButton(
+                        icon = Icons.Outlined.WorkspacePremium,
+                        selected = isPremium,
+                        contentDescription = "Premium",
+                        floating = false,
+                        onClick = onPremiumClick
+                    )
+                }
+            }
         }
     }
 }
@@ -273,6 +323,7 @@ private fun HeaderIconButton(
     contentDescription: String,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    floating: Boolean = true,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -280,10 +331,10 @@ private fun HeaderIconButton(
         onClick = onClick,
         modifier = modifier
             .pressScale(interactionSource)
-            .size(44.dp),
+            .size(48.dp),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 3.dp,
+        color = if (floating) MaterialTheme.colorScheme.surface else Color.Transparent,
+        shadowElevation = if (floating) 3.dp else 0.dp,
         interactionSource = interactionSource
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -291,7 +342,7 @@ private fun HeaderIconButton(
                 icon,
                 contentDescription = contentDescription,
                 tint = if (selected) Clay else MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(22.dp)
             )
         }
     }
@@ -411,7 +462,8 @@ fun ChatScreen(
     onCancelAction: (String) -> Unit,
     onUpgrade: () -> Unit,
     isAgentRunning: Boolean = false,
-    onCancel: (() -> Unit)? = null
+    onCancel: (() -> Unit)? = null,
+    topInset: Dp = 0.dp
 ) {
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -439,7 +491,7 @@ fun ChatScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 8.dp, bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (messages.isEmpty()) {
