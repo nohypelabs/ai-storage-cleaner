@@ -88,6 +88,24 @@ class ToolRegistryTest {
     }
 
     @Test
+    fun `same destructive call is queued once and the result reports the queue size`() = runBlocking {
+        fun move(id: String, name: String) = ToolCall(
+            id = id,
+            name = "move_file",
+            arguments = JSONObject()
+                .put("source", "/sdcard/Download/$name")
+                .put("destination", "/sdcard/Download/Gambar/$name")
+        )
+        val first = registry.execute(move("call_1", "a.png"))
+        val again = registry.execute(move("call_2", "a.png"))
+        val other = registry.execute(move("call_3", "b.png"))
+
+        assertEquals(first.metadata["action_id"], again.metadata["action_id"])
+        assertEquals(2, registry.getPendingActions().size)
+        assertTrue(other.error!!.contains("2 actions queued"))
+    }
+
+    @Test
     fun `cancelPendingAction removes queued destructive action`() = runBlocking {
         val result = registry.execute(
             ToolCall(

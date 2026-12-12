@@ -680,7 +680,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
                 // Pilihan lanjutan dari jawaban asisten; kalau tidak ada, dari isi penyimpanan
                 delay(300)
-                if (result.success && reply.followUps.isNotEmpty()) {
+                if (_pendingActions.value.isNotEmpty()) {
+                    // Keputusannya ada di tombol izin; pilihan lanjutan seperti "Gas" hanya akan mengirim chat baru
+                    storageSuggestionsShown = false
+                    _suggestions.value = emptyList()
+                } else if (result.success && reply.followUps.isNotEmpty()) {
                     storageSuggestionsShown = false
                     _suggestions.value = reply.followUps
                 } else {
@@ -713,6 +717,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "Gagal jalanin aksi: ${result.error ?: result.output}"
                 }
             )
+            if (_pendingActions.value.isEmpty()) showStorageSuggestions()
         }
     }
 
@@ -720,6 +725,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         tools.cancelPendingAction(actionId)
         _pendingActions.value = tools.getPendingActions()
         addAgentMessage("Oke, aksi file itu gue batalin.")
+        if (_pendingActions.value.isEmpty()) showStorageSuggestions()
     }
 
     /** Jalankan semua aksi yang menunggu, satu per satu, lalu laporkan sekali saja. */
@@ -746,6 +752,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             )
+            showStorageSuggestions()
         }
     }
 
@@ -755,6 +762,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         actions.forEach { tools.cancelPendingAction(it.id) }
         _pendingActions.value = tools.getPendingActions()
         addAgentMessage("Oke, ${actions.size} aksi file itu gue batalin semua.")
+        showStorageSuggestions()
     }
 
     /**

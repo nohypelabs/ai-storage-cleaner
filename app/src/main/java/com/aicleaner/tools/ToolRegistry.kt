@@ -109,19 +109,24 @@ class ToolRegistry(
     }
 
     private fun queueDestructiveAction(toolCall: ToolCall): ToolResult {
-        val actionId = UUID.randomUUID().toString()
-        val action = PendingToolAction(
-            id = actionId,
-            toolCall = toolCall,
-            title = summarizeTitle(toolCall),
-            details = summarizeDetails(toolCall)
-        )
-        pendingActions[actionId] = action
+        // Aksi yang persis sama dan masih menunggu tidak diantrekan dua kali
+        val signature = signatureOf(toolCall)
+        val action = pendingActions.values.firstOrNull { signatureOf(it.toolCall) == signature }
+            ?: PendingToolAction(
+                id = UUID.randomUUID().toString(),
+                toolCall = toolCall,
+                title = summarizeTitle(toolCall),
+                details = summarizeDetails(toolCall)
+            ).also { pendingActions[it.id] = it }
+        val actionId = action.id
 
         return ToolResult(
             success = false,
             output = "",
-            error = "User confirmation required before ${toolCall.name}",
+            // Dibaca model: jumlah antrean yang sebenarnya, supaya laporannya tidak memakai angka rencananya
+            error = "Queued for user approval, not executed yet (${pendingActions.size} actions queued in total). " +
+                "Do not call ${toolCall.name} again for this item. If your plan has items that are not queued yet, " +
+                "queue them now. The app shows the approve buttons itself.",
             metadata = mapOf(
                 "requires_confirmation" to true,
                 "action_id" to actionId,
@@ -130,6 +135,10 @@ class ToolRegistry(
             )
         )
     }
+
+    private fun signatureOf(toolCall: ToolCall): String =
+        toolCall.name + toolCall.arguments.keys().asSequence().sorted()
+            .joinToString(prefix = "(", postfix = ")") { "$it=${toolCall.arguments.opt(it)}" }
 
     private fun summarizeTitle(toolCall: ToolCall): String {
         return when (toolCall.name) {
