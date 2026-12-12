@@ -200,13 +200,15 @@ fun MainScreen(
         if (hasStoragePermission && !isAgentRunning && tab != HomeTab.CHAT) viewModel.refreshStorage()
     }
 
-    // Scroll turun mengecilkan header dan tab bar, scroll naik membesarkannya lagi
+    // Scroll turun menyembunyikan tab bar dan mengecilkan logo, scroll naik mengembalikannya
     // Jarak dikumpulkan per arah, supaya scroll pelan pun tetap terhitung
     val travelled = remember { floatArrayOf(0f) }
     LaunchedEffect(tab) {
         tabBarShown = true
         travelled[0] = 0f
     }
+    // Dibaca hanya di graphicsLayer: geraknya tidak memicu recomposition atau relayout per frame
+    val barHide = animateFloatAsState(if (tabBarShown) 0f else 1f, softSpring(), label = "tabBarHide")
     val scrollWatcher = remember {
         object : NestedScrollConnection {
 
@@ -340,7 +342,8 @@ fun MainScreen(
                                     onCancel = { viewModel.cancelAgent() },
                                     topInset = statusBarHeight + HeaderHeight,
                                     // Tab bar duduk di bawah kolom input, dan minggir saat keyboard muncul
-                                    bottomInset = if (imeVisible) 0.dp else tabBarHeight + 16.dp
+                                    bottomInset = if (imeVisible) 0.dp else tabBarHeight + 16.dp,
+                                    barHide = { barHide.value }
                                 )
                               }
                               }
@@ -366,7 +369,7 @@ fun MainScreen(
                     )
             )
 
-            // Header ikut mengecil dan membesar bareng tab bar
+            // Logo mengecil saat tab bar sembunyi; tombol di kiri kanannya diam
             Box(modifier = Modifier.align(Alignment.TopCenter)) {
                 if (showTabs && tab != HomeTab.CHAT) {
                     PageHeader(
@@ -395,14 +398,15 @@ fun MainScreen(
                 HomeTabBar(
                     selected = tab,
                     onSelect = { tab = it },
-                    // Scroll turun melipat bar jadi deretan ikon
-                    expanded = tabBarShown,
                     modifier = Modifier
-                        .padding(bottom = 10.dp)
-                        .onSizeChanged {
-                            // Tinggi saat melipat tidak dipakai, supaya kolom input chat tidak ikut naik turun
-                            if (tabBarShown) tabBarHeight = with(density) { it.height.toDp() }
+                        // Scroll turun: bar turun keluar layar sambil memudar
+                        .graphicsLayer {
+                            val p = barHide.value.coerceIn(0f, 1f)
+                            alpha = 1f - p
+                            translationY = p * (size.height + 48.dp.toPx())
                         }
+                        .padding(bottom = 10.dp)
+                        .onSizeChanged { tabBarHeight = with(density) { it.height.toDp() } }
                 )
             }
         }
@@ -511,7 +515,7 @@ internal val HeaderHeight = 64.dp
 
 private const val HeaderCompactScale = 0.78f
 
-/** Header mengecil ke arah atas saat daftar digulir turun, dan kembali penuh saat digulir naik. */
+/** Logo header mengecil saat daftar digulir turun, dan kembali penuh saat digulir naik. */
 @Composable
 internal fun Modifier.headerCompact(compact: Boolean): Modifier {
     val shrink by animateFloatAsState(if (compact) 1f else 0f, softSpring(), label = "headerCompact")
@@ -519,7 +523,6 @@ internal fun Modifier.headerCompact(compact: Boolean): Modifier {
         val scale = 1f - (1f - HeaderCompactScale) * shrink
         scaleX = scale
         scaleY = scale
-        transformOrigin = TransformOrigin(0.5f, 0.2f)
     }
 }
 
@@ -567,7 +570,6 @@ fun BeresinHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeaderHeight)
-                .headerCompact(compact)
         ) {
             // Pengaturan dan riwayat dalam satu kapsul, seimbang dengan kapsul kanan
             Surface(
@@ -590,7 +592,7 @@ fun BeresinHeader(
             }
 
             // Logo mengambang; geraknya makin cepat selagi asisten bekerja
-            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center))
+            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center).headerCompact(compact))
 
             PremiumButton(
                 isPremium = isPremium,
@@ -812,7 +814,9 @@ fun ChatScreen(
     isAgentRunning: Boolean = false,
     onCancel: (() -> Unit)? = null,
     topInset: Dp = 0.dp,
-    bottomInset: Dp = 0.dp
+    bottomInset: Dp = 0.dp,
+    /** 0 = tab bar tampil, 1 = sembunyi; kolom input turun mengisi tempatnya. */
+    barHide: () -> Float = { 0f }
 ) {
     var inputText by rememberSaveable { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -942,6 +946,9 @@ fun ChatScreen(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .onSizeChanged { bottomPanelHeight = with(density) { it.height.toDp() } }
+                .graphicsLayer {
+                    translationY = barHide().coerceIn(0f, 1f) * (bottomInset - 10.dp).coerceAtLeast(0.dp).toPx()
+                }
                 .then(
                     // Kabut bawah: chat yang lewat di sela chip dan input memudar, bukan bertabrakan
                     if (glass) Modifier.background(

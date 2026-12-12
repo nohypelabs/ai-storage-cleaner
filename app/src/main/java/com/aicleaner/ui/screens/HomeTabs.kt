@@ -1,11 +1,6 @@
 package com.aicleaner.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -59,7 +54,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import com.aicleaner.index.ScanProgress
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Shape
@@ -172,7 +166,6 @@ internal fun PageHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(HeaderHeight)
-                .headerCompact(compact)
         ) {
             Surface(
                 modifier = Modifier.align(Alignment.CenterStart).glass(PillShape, blur = true),
@@ -190,28 +183,22 @@ internal fun PageHeader(
                 }
             }
 
-            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center))
+            HeaderLogo(active = isAgentRunning, modifier = Modifier.align(Alignment.Center).headerCompact(compact))
         }
     }
 }
 
 /**
  * Tab bar mengambang selebar kolom input chat: kapsul berisi tab utama, lalu Ringkasan sebagai
- * tombol bulat terpisah di kanan. [expanded] false memendekkannya jadi deretan ikon saat konten
- * di-scroll; lebarnya tetap.
+ * tombol bulat terpisah di kanan.
  */
 @Composable
 internal fun HomeTabBar(
     selected: HomeTab,
     onSelect: (HomeTab) -> Unit,
-    expanded: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val height by animateDpAsState(
-        targetValue = if (expanded) 64.dp else 52.dp,
-        animationSpec = softSpring(),
-        label = "tabBarHeight"
-    )
+    val height = 64.dp
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -230,7 +217,6 @@ internal fun HomeTabBar(
                 TabItem(
                     tab = tab,
                     selected = tab == selected,
-                    showLabel = expanded,
                     onClick = { onSelect(tab) },
                     modifier = Modifier.weight(1f)
                 )
@@ -245,7 +231,6 @@ internal fun HomeTabBar(
             TabItem(
                 tab = HomeTab.SUMMARY,
                 selected = selected == HomeTab.SUMMARY,
-                showLabel = expanded,
                 onClick = { onSelect(HomeTab.SUMMARY) },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -279,7 +264,6 @@ private fun Modifier.tabBarSurface(shape: Shape): Modifier =
 private fun TabItem(
     tab: HomeTab,
     selected: Boolean,
-    showLabel: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -322,28 +306,21 @@ private fun TabItem(
     ) {
         Icon(
             if (selected) tab.selectedIcon else tab.icon,
-            // Saat label disembunyikan, ikon yang membawa namanya
-            contentDescription = if (showLabel) null else tab.label,
+            contentDescription = null,
             tint = content,
             modifier = Modifier.size(22.dp)
         )
-        AnimatedVisibility(
-            visible = showLabel,
-            enter = expandVertically(softSpring()) + fadeIn(softSpring()),
-            exit = shrinkVertically(softSpring()) + fadeOut(softSpring())
-        ) {
-            Text(
-                tab.label,
-                style = MaterialTheme.typography.labelSmall,
-                fontSize = 10.sp,
-                letterSpacing = 0.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = content,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(top = 2.dp)
-            )
-        }
+        Text(
+            tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            letterSpacing = 0.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = content,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(top = 2.dp)
+        )
     }
 }
 
