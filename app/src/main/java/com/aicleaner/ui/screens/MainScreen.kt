@@ -333,6 +333,8 @@ fun MainScreen(
                                     onSuggestionTap = { viewModel.onSuggestionTap(it) },
                                     onConfirmAction = { viewModel.confirmPendingAction(it) },
                                     onCancelAction = { viewModel.cancelPendingAction(it) },
+                                    onConfirmAllActions = { viewModel.confirmAllPendingActions() },
+                                    onCancelAllActions = { viewModel.cancelAllPendingActions() },
                                     onUpgrade = { showPremiumDialog = true },
                                     isAgentRunning = isAgentRunning,
                                     onCancel = { viewModel.cancelAgent() },
@@ -803,6 +805,8 @@ fun ChatScreen(
     onSuggestionTap: (String) -> Unit,
     onConfirmAction: (String) -> Unit,
     onCancelAction: (String) -> Unit,
+    onConfirmAllActions: () -> Unit = {},
+    onCancelAllActions: () -> Unit = {},
     onUpgrade: () -> Unit,
     onNewChat: () -> Unit = {},
     isAgentRunning: Boolean = false,
@@ -958,7 +962,9 @@ fun ChatScreen(
             PendingActionPanel(
                 actions = pendingActions,
                 onConfirm = onConfirmAction,
-                onCancel = onCancelAction
+                onCancel = onCancelAction,
+                onConfirmAll = onConfirmAllActions,
+                onCancelAll = onCancelAllActions
             )
 
             AnimatedVisibility(
@@ -1123,7 +1129,9 @@ fun QuotaBar(
 fun PendingActionPanel(
     actions: List<com.aicleaner.tools.PendingToolAction>,
     onConfirm: (String) -> Unit,
-    onCancel: (String) -> Unit
+    onCancel: (String) -> Unit,
+    onConfirmAll: () -> Unit = {},
+    onCancelAll: () -> Unit = {}
 ) {
     if (actions.isEmpty()) return
 
@@ -1133,6 +1141,43 @@ fun PendingActionPanel(
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (actions.size > 1) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().glass(GroupShape, blur = true),
+                shape = GroupShape,
+                color = MaterialTheme.colorScheme.surface,
+                shadowElevation = glassElevation(3.dp)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Text(
+                        "${actions.size} aksi file nunggu izin lo",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(onClick = onConfirmAll, modifier = Modifier.weight(1f), shape = PillShape) {
+                            Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Izinkan semua")
+                        }
+                        OutlinedButton(onClick = onCancelAll, modifier = Modifier.weight(1f), shape = PillShape) {
+                            Text("Batalin semua")
+                        }
+                    }
+                }
+            }
+        }
+        // Daftar per aksi digulir sendiri supaya banyak aksi tidak menutupi chat
+        Column(
+            modifier = Modifier
+                .heightIn(max = 300.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         actions.forEach { action ->
             Surface(
                 modifier = Modifier.fillMaxWidth().glass(GroupShape, blur = true),
@@ -1186,6 +1231,7 @@ fun PendingActionPanel(
                     }
                 }
             }
+        }
         }
     }
 }

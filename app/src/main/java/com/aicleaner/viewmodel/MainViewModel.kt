@@ -722,6 +722,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         addAgentMessage("Oke, aksi file itu gue batalin.")
     }
 
+    /** Jalankan semua aksi yang menunggu, satu per satu, lalu laporkan sekali saja. */
+    fun confirmAllPendingActions() {
+        val actions = _pendingActions.value
+        if (actions.isEmpty()) return
+        // Panel langsung dikosongkan supaya ketukan kedua tidak menjalankan ulang
+        _pendingActions.value = emptyList()
+        viewModelScope.launch {
+            val failed = ArrayList<String>()
+            actions.forEach { action ->
+                val result = tools.confirmPendingAction(action.id)
+                if (!result.success) failed.add("${action.title}: ${result.error ?: result.output}")
+            }
+            _pendingActions.value = tools.getPendingActions()
+            val done = actions.size - failed.size
+            addAgentMessage(
+                buildString {
+                    append(if (failed.isEmpty()) "Beres, $done aksi file udah jalan." else "$done dari ${actions.size} aksi file jalan.")
+                    if (failed.isNotEmpty()) {
+                        append("\n\nYang gagal:")
+                        failed.take(5).forEach { append("\n- $it") }
+                        if (failed.size > 5) append("\n- dan ${failed.size - 5} lainnya")
+                    }
+                }
+            )
+        }
+    }
+
+    fun cancelAllPendingActions() {
+        val actions = tools.getPendingActions()
+        if (actions.isEmpty()) return
+        actions.forEach { tools.cancelPendingAction(it.id) }
+        _pendingActions.value = tools.getPendingActions()
+        addAgentMessage("Oke, ${actions.size} aksi file itu gue batalin semua.")
+    }
+
     /**
      * Quick actions (pre-built prompts).
      */
