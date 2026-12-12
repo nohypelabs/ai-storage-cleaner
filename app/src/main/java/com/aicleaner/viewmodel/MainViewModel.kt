@@ -706,11 +706,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Hasil izin/batal masuk ke chat, ke konteks model, dan ke riwayat, supaya tidak hilang saat chat dibuka lagi. */
+    private fun reportActionResult(text: String) {
+        addAgentMessage(text)
+        conversation.add(Message(role = "assistant", content = text))
+        while (conversation.size > MAX_HISTORY_MESSAGES) conversation.removeAt(0)
+        persistSession()
+    }
+
     fun confirmPendingAction(actionId: String) {
         viewModelScope.launch {
             val result = tools.confirmPendingAction(actionId)
             _pendingActions.value = tools.getPendingActions()
-            addAgentMessage(
+            reportActionResult(
                 if (result.success) {
                     result.output
                 } else {
@@ -724,7 +732,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelPendingAction(actionId: String) {
         tools.cancelPendingAction(actionId)
         _pendingActions.value = tools.getPendingActions()
-        addAgentMessage("Oke, aksi file itu gue batalin.")
+        reportActionResult("Oke, aksi file itu gue batalin.")
         if (_pendingActions.value.isEmpty()) showStorageSuggestions()
     }
 
@@ -742,7 +750,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             _pendingActions.value = tools.getPendingActions()
             val done = actions.size - failed.size
-            addAgentMessage(
+            reportActionResult(
                 buildString {
                     append(if (failed.isEmpty()) "Beres, $done aksi file udah jalan." else "$done dari ${actions.size} aksi file jalan.")
                     if (failed.isNotEmpty()) {
@@ -761,7 +769,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (actions.isEmpty()) return
         actions.forEach { tools.cancelPendingAction(it.id) }
         _pendingActions.value = tools.getPendingActions()
-        addAgentMessage("Oke, ${actions.size} aksi file itu gue batalin semua.")
+        reportActionResult("Oke, ${actions.size} aksi file itu gue batalin semua.")
         showStorageSuggestions()
     }
 
