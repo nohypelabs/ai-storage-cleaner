@@ -5,6 +5,7 @@
         <domain includeSubdomains="true">10.27.180.171</domain>
         <domain includeSubdomains="true">192.168.100.140</domain>
         <domain includeSubdomains="true">100.64.0.1</domain>
+        <domain includeSubdomains="true">100.108.169.16</domain>
         <domain includeSubdomains="true">localhost</domain>
         <domain includeSubdomains="true">10.0.2.2</domain>
     </domain-config>
